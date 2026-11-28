@@ -1,0 +1,6 @@
+{
+  "name": "WeeklyCollect",
+  "description": "A weekly finance collection agenda app for managing customers, finance accounts, and weekly payments.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

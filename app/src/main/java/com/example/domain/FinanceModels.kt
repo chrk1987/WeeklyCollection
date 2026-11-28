@@ -1,0 +1,313 @@
+package com.example.domain
+
+import com.example.data.local.CustomerEntity
+import com.example.data.local.FinanceAccountEntity
+import com.example.data.local.PaymentEntity
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+enum class CollectionDay(
+    val dayNumber: Int,
+    val shortLabel: String,
+    val fullLabel: String,
+    val calendarDayOfWeek: Int
+) {
+    MONDAY(1, "Mon", "Monday", Calendar.MONDAY),
+    TUESDAY(2, "Tue", "Tuesday", Calendar.TUESDAY),
+    WEDNESDAY(3, "Wed", "Wednesday", Calendar.WEDNESDAY),
+    THURSDAY(4, "Thu", "Thursday", Calendar.THURSDAY),
+    FRIDAY(5, "Fri", "Friday", Calendar.FRIDAY),
+    SATURDAY(6, "Sat", "Saturday", Calendar.SATURDAY),
+    SUNDAY(7, "Sun", "Sunday", Calendar.SUNDAY);
+
+    companion object {
+        fun fromDayNumber(dayNumber: Int): CollectionDay =
+            entries.firstOrNull { it.dayNumber == dayNumber } ?: MONDAY
+
+        fun fromCalendarDayOfWeek(calendarDay: Int): CollectionDay =
+            entries.firstOrNull { it.calendarDayOfWeek == calendarDay } ?: MONDAY
+    }
+}
+
+enum class PaymentStatus(val label: String) {
+    PAID("Paid"),
+    PARTIAL("Partial"),
+    PENDING("Pending"),
+    OVERDUE("Overdue")
+}
+
+enum class PaymentMethod(val label: String, val shortLabel: String) {
+    CASH("Cash", "Cash"),
+    UPI("UPI", "UPI"),
+    BANK_TRANSFER("Bank Transfer", "Bank");
+
+    companion object {
+        fun fromLabel(label: String): PaymentMethod =
+            entries.firstOrNull { it.label.equals(label, ignoreCase = true) } ?: CASH
+    }
+}
+
+object FinanceCalculator {
+    const val WEEKLY_RATE_PER_10K = 600L
+    const val PRINCIPAL_UNIT = 10_000L
+
+    /**
+     * Business rule: Every ₹10,000 finance amount = ₹600 weekly payment.
+     * ₹20,000 = ₹1,200 weekly, ₹30,000 = ₹1,800 weekly.
+     */
+    fun calculateWeeklyPayment(principalAmount: Long): Long {
+        if (principalAmount <= 0L) return 0L
+        return (principalAmount * WEEKLY_RATE_PER_10K) / PRINCIPAL_UNIT
+    }
+
+    fun formatInr(amount: Long): String {
+        val isNegative = amount < 0
+        val absValue = kotlin.math.abs(amount)
+        val digits = absValue.toString()
+        val formatted = if (digits.length <= 3) {
+            digits
+        } else {
+            val lastThree = digits.takeLast(3)
+            val rest = digits.dropLast(3)
+            val restGrouped = rest.reversed().chunked(2).joinToString(",").reversed()
+            "$restGrouped,$lastThree"
+        }
+        return if (isNegative) "-₹$formatted" else "₹$formatted"
+    }
+
+    fun formatAadhaar(raw: String): String {
+        val digits = raw.filter { it.isDigit() }.take(12)
+        return digits.chunked(4).joinToString(" ")
+    }
+
+    fun maskAadhaar(raw: String): String {
+        val digits = raw.filter { it.isDigit() }
+        return if (digits.length >= 4) {
+            "XXXX XXXX ${digits.takeLast(4)}"
+        } else {
+            "XXXX XXXX XXXX"
+        }
+    }
+
+    fun formatPhone(raw: String): String {
+        val digits = raw.filter { it.isDigit() }
+        return if (digits.length == 10) {
+            "+91 ${digits.substring(0, 5)} ${digits.substring(5)}"
+        } else {
+            raw
+        }
+    }
+}
+
+object DateHelper {
+    private val locale = Locale("en", "IN")
+
+    fun todayEpochDay(): Long {
+        val cal = Calendar.getInstance()
+        cal.set(Calendar.HOUR_OF_DAY, 0)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        val offsetMillis = cal.timeZone.getOffset(cal.timeInMillis)
+        return TimeUnit.MILLISECONDS.toDays(cal.timeInMillis + offsetMillis)
+    }
+
+    fun epochDayToMillis(epochDay: Long): Long {
+        val cal = Calendar.getInstance()
+        cal.timeInMillis = TimeUnit.DAYS.toMillis(epochDay)
+        val offsetMillis = cal.timeZone.getOffset(cal.timeInMillis)
+        cal.timeInMillis = TimeUnit.DAYS.toMillis(epochDay) - offsetMillis
+        cal.set(Calendar.HOUR_OF_DAY, 10)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        return cal.timeInMillis
+    }
+
+    fun millisToEpochDay(millis: Long): Long {
+        val cal = Calendar.getInstance()
+        cal.timeInMillis = millis
+        val offsetMillis = cal.timeZone.getOffset(millis)
+        return TimeUnit.MILLISECONDS.toDays(millis + offsetMillis)
+    }
+
+    fun todayCollectionDay(): CollectionDay {
+        val cal = Calendar.getInstance()
+        return CollectionDay.fromCalendarDayOfWeek(cal.get(Calendar.DAY_OF_WEEK))
+    }
+
+    fun collectionDayForEpochDay(epochDay: Long): CollectionDay {
+        val cal = Calendar.getInstance()
+        cal.timeInMillis = epochDayToMillis(epochDay)
+        return CollectionDay.fromCalendarDayOfWeek(cal.get(Calendar.DAY_OF_WEEK))
+    }
+
+    fun currentWeekNumberFromActiveDate(
+        activeEpochDay: Long,
+        referenceEpochDay: Long = todayEpochDay(),
+        totalWeeks: Int = 20
+    ): Int {
+        if (referenceEpochDay < activeEpochDay) return 1
+        val daysElapsed = referenceEpochDay - activeEpochDay
+        return ((daysElapsed / 7L).toInt() + 1).coerceIn(1, totalWeeks.coerceAtLeast(1))
+    }
+
+    fun completedWeeksBeforeCurrentWeek(
+        activeEpochDay: Long,
+        currentWeekStartEpochDay: Long = currentWeekStartEpochDay()
+    ): Int {
+        if (activeEpochDay >= currentWeekStartEpochDay) return 0
+        val days = currentWeekStartEpochDay - activeEpochDay
+        return ((days + 6L) / 7L).toInt().coerceAtLeast(0)
+    }
+
+    fun currentWeekStartEpochDay(): Long {
+        val today = todayEpochDay()
+        val todayDayNum = todayCollectionDay().dayNumber
+        return today - (todayDayNum - 1)
+    }
+
+    fun dateForDayInCurrentWeek(day: CollectionDay): Long {
+        return currentWeekStartEpochDay() + (day.dayNumber - 1)
+    }
+
+    fun formatFullDate(epochDay: Long): String {
+        val sdf = SimpleDateFormat("dd MMM yyyy", locale)
+        return sdf.format(epochDayToMillis(epochDay))
+    }
+
+    fun formatDayHeaderDate(epochDay: Long): String {
+        val sdf = SimpleDateFormat("EEE, dd MMM", locale)
+        return sdf.format(epochDayToMillis(epochDay))
+    }
+
+    fun formatShortDate(epochDay: Long): String {
+        val sdf = SimpleDateFormat("dd MMM", locale)
+        return sdf.format(epochDayToMillis(epochDay))
+    }
+
+    fun formatTime(millis: Long): String {
+        val sdf = SimpleDateFormat("hh:mm a", locale)
+        return sdf.format(millis)
+    }
+
+    fun monthLabel(monthOffset: Int, referenceEpochDay: Long = todayEpochDay()): String {
+        val cal = Calendar.getInstance()
+        cal.timeInMillis = epochDayToMillis(referenceEpochDay)
+        cal.add(Calendar.MONTH, monthOffset)
+        val sdf = SimpleDateFormat("MMMM yyyy", locale)
+        return sdf.format(cal.time)
+    }
+
+    fun monthEpochBounds(monthOffset: Int, referenceEpochDay: Long = todayEpochDay()): Pair<Long, Long> {
+        val startCal = Calendar.getInstance()
+        startCal.timeInMillis = epochDayToMillis(referenceEpochDay)
+        startCal.add(Calendar.MONTH, monthOffset)
+        startCal.set(Calendar.DAY_OF_MONTH, 1)
+        startCal.set(Calendar.HOUR_OF_DAY, 0)
+        startCal.set(Calendar.MINUTE, 0)
+        startCal.set(Calendar.SECOND, 0)
+        startCal.set(Calendar.MILLISECOND, 0)
+
+        val endCal = startCal.clone() as Calendar
+        endCal.set(Calendar.DAY_OF_MONTH, endCal.getActualMaximum(Calendar.DAY_OF_MONTH))
+        return millisToEpochDay(startCal.timeInMillis) to millisToEpochDay(endCal.timeInMillis)
+    }
+}
+
+data class AgendaAccountItem(
+    val account: FinanceAccountEntity,
+    val customer: CustomerEntity,
+    val dueEpochDay: Long,
+    val paidThisWeek: Long,
+    val remainingThisWeek: Long,
+    val status: PaymentStatus,
+    val totalPaidOverall: Long,
+    val totalLoanRepayable: Long,
+    val weeksPaid: Int,
+    val currentWeekNumber: Int = 1
+)
+
+data class CustomerWithAccounts(
+    val customer: CustomerEntity,
+    val accounts: List<FinanceAccountEntity>,
+    val payments: List<PaymentEntity>,
+    val totalPrincipal: Long,
+    val totalWeeklyDue: Long,
+    val totalCollected: Long
+)
+
+data class PaymentWithContext(
+    val payment: PaymentEntity,
+    val customerName: String,
+    val customerPlace: String,
+    val accountCode: String,
+    val accountLabel: String,
+    val accountWeeklyAmount: Long = 0L
+)
+
+enum class DashboardPeriod(val label: String) {
+    TODAY("Today"),
+    WEEKLY("Weekly"),
+    MONTHLY("Monthly")
+}
+
+data class CollectionChartPoint(
+    val label: String,
+    val fullLabel: String,
+    val expected: Long,
+    val collected: Long,
+    val pending: Long,
+    val isCurrent: Boolean = false
+)
+
+data class DashboardSummary(
+    val totalCustomers: Int = 0,
+    val activeAccountsCount: Int = 0,
+    val totalFinanceGiven: Long = 0L,
+    val todayExpected: Long = 0L,
+    val todayCollected: Long = 0L,
+    val todayPending: Long = 0L,
+    val todayMethodBreakdown: List<MethodBreakdown> = emptyList()
+)
+
+data class WeeklyDashboardSummary(
+    val weekRangeLabel: String = "",
+    val totalExpected: Long = 0L,
+    val totalCollected: Long = 0L,
+    val totalPending: Long = 0L,
+    val collectionRatePercent: Int = 0,
+    val overdueAccountsCount: Int = 0,
+    val overdueAmount: Long = 0L,
+    val transactionCount: Int = 0,
+    val methodBreakdown: List<MethodBreakdown> = emptyList(),
+    val dailyChartPoints: List<CollectionChartPoint> = emptyList()
+)
+
+data class MethodBreakdown(
+    val method: PaymentMethod,
+    val amount: Long,
+    val count: Int
+)
+
+data class AreaBreakdown(
+    val area: String,
+    val amount: Long,
+    val customerCount: Int
+)
+
+data class MonthlyReportSummary(
+    val monthLabel: String = "",
+    val totalExpected: Long = 0L,
+    val totalCollected: Long = 0L,
+    val totalPending: Long = 0L,
+    val collectionRatePercent: Int = 0,
+    val transactionCount: Int = 0,
+    val methodBreakdown: List<MethodBreakdown> = emptyList(),
+    val areaBreakdown: List<AreaBreakdown> = emptyList(),
+    val overdueAccountsCount: Int = 0,
+    val overdueAmount: Long = 0L,
+    val weeklyChartPoints: List<CollectionChartPoint> = emptyList()
+)
