@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -82,20 +85,25 @@ fun AgendaScreen(
     onSelectStatusFilter: (PaymentStatus?) -> Unit,
     onCollectPayment: (FinanceAccountEntity?) -> Unit,
     onOpenCustomerDetail: (Long) -> Unit,
+    onShiftWeek: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val selectedDay = uiState.selectedAgendaDay
     val todayDay = DateHelper.todayCollectionDay()
-    val dayEpoch = DateHelper.dateForDayInCurrentWeek(selectedDay)
+    val weekOffset = uiState.agendaWeekOffset
+    val isThisWeek = weekOffset == 0
+    val weekStart = uiState.agendaWeekStart
+    val dayEpoch = weekStart + (selectedDay.dayNumber - 1)
 
-    val dayItemsAll = uiState.allAgendaItems
+    val dayItemsAll = uiState.agendaWeekItems
         .filter { it.account.isActive && it.account.collectionDayNumber == selectedDay.dayNumber }
         .sortedBy {
             when (it.status) {
                 PaymentStatus.OVERDUE -> 0
                 PaymentStatus.PARTIAL -> 1
                 PaymentStatus.PENDING -> 2
-                PaymentStatus.PAID -> 3
+                PaymentStatus.UPCOMING -> 3
+                PaymentStatus.PAID -> 4
             }
         }
 
@@ -145,9 +153,12 @@ fun AgendaScreen(
 
                     Spacer(modifier = Modifier.width(8.dp))
 
-                    if (selectedDay != todayDay) {
+                    if (selectedDay != todayDay || !isThisWeek) {
                         OutlinedButton(
-                            onClick = { onSelectDay(todayDay) },
+                            onClick = {
+                                onShiftWeek(0)
+                                onSelectDay(todayDay)
+                            },
                             shape = RoundedCornerShape(50),
                             border = BorderStroke(1.dp, DarkBorder),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
@@ -182,7 +193,15 @@ fun AgendaScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(8.dp))
+
+                WeekSwitcher(
+                    weekOffset = weekOffset,
+                    weekStart = weekStart,
+                    onShiftWeek = onShiftWeek
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
 
                 Row(
                     modifier = Modifier
@@ -193,10 +212,11 @@ fun AgendaScreen(
                 ) {
                     CollectionDay.entries.forEach { day ->
                         val isSelected = day == selectedDay
-                        val isToday = day == todayDay
-                        val count = uiState.dayCounts[day] ?: 0
+                        val isToday = isThisWeek && day == todayDay
+                        val count = uiState.agendaWeekDayCounts[day] ?: 0
                         DayTabPill(
                             day = day,
+                            dateLabel = DateHelper.formatShortDate(weekStart + (day.dayNumber - 1)),
                             count = count,
                             isSelected = isSelected,
                             isToday = isToday,
@@ -368,6 +388,7 @@ fun AgendaScreen(
 @Composable
 private fun DayTabPill(
     day: CollectionDay,
+    dateLabel: String,
     count: Int,
     isSelected: Boolean,
     isToday: Boolean,
@@ -423,6 +444,13 @@ private fun DayTabPill(
                     )
                 }
             }
+            Text(
+                text = dateLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = textColor,
+                maxLines = 1,
+                softWrap = false
+            )
             Spacer(modifier = Modifier.height(1.dp))
             Text(
                 text = "$count due",
@@ -583,7 +611,8 @@ private fun AgendaAccountCard(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Paid: ${FinanceCalculator.formatInr(item.paidThisWeek)}",
+                    text = "Paid: ${FinanceCalculator.formatInr(item.paidThisWeek)}" +
+                        (item.lastPaidOnEpochDay?.let { " on ${DateHelper.formatShortDate(it)}" + if (item.paidLate) " (late)" else "" } ?: ""),
                     style = MaterialTheme.typography.labelMedium,
                     color = DualEmeraldText,
                     maxLines = 1,
@@ -667,6 +696,62 @@ private fun AgendaAccountCard(
                     )
                 }
             }
+        }
+    }
+}
+
+/** ‹ This Week › switcher for browsing past (and a few upcoming) agenda weeks. */
+@Composable
+private fun WeekSwitcher(
+    weekOffset: Int,
+    weekStart: Long,
+    onShiftWeek: (Int) -> Unit
+) {
+    val label = when {
+        weekOffset == 0 -> "This Week"
+        weekOffset == -1 -> "Last Week"
+        weekOffset == 1 -> "Next Week"
+        weekOffset < 0 -> "${-weekOffset} Weeks Ago"
+        else -> "In $weekOffset Weeks"
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(
+            onClick = { onShiftWeek(-1) },
+            enabled = weekOffset > -52,
+            modifier = Modifier.testTag("agenda_prev_week")
+        ) {
+            Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous week", tint = DualBlueText)
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleSmall,
+                color = if (weekOffset == 0) DualEmeraldText else TextPrimary,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.testTag("agenda_week_label")
+            )
+            Text(
+                text = "${DateHelper.formatShortDate(weekStart)} – ${DateHelper.formatShortDate(weekStart + 6L)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextMuted
+            )
+        }
+        IconButton(
+            onClick = { onShiftWeek(1) },
+            enabled = weekOffset < 4,
+            modifier = Modifier.testTag("agenda_next_week")
+        ) {
+            Icon(
+                Icons.Rounded.ChevronRight,
+                contentDescription = "Next week",
+                tint = if (weekOffset < 4) DualBlueText else TextMuted
+            )
         }
     }
 }

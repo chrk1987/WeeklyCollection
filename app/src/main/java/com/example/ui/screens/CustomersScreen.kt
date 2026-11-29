@@ -500,7 +500,8 @@ private fun CustomerListCard(
                     )
                     Text(
                         text = "Aadhaar: ${
-                            if (maskAadhaar) FinanceCalculator.maskAadhaar(customer.aadhaarNumber)
+                            if (customer.aadhaarNumber.isBlank()) "Not provided"
+                            else if (maskAadhaar) FinanceCalculator.maskAadhaar(customer.aadhaarNumber)
                             else FinanceCalculator.formatAadhaar(customer.aadhaarNumber)
                         }",
                         style = MaterialTheme.typography.bodySmall,

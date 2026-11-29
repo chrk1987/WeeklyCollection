@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.material.icons.rounded.Event
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -154,6 +155,9 @@ fun StatusBadge(
         )
         PaymentStatus.OVERDUE -> QuadStyle(
             StatusOverdueBg, StatusOverdueText, StatusOverdueBorder, Icons.Rounded.WarningAmber
+        )
+        PaymentStatus.UPCOMING -> QuadStyle(
+            DualBlueSoft, DualBlueText, DualBlueBorder, Icons.Rounded.Event
         )
     }
 
@@ -474,6 +478,9 @@ fun PaymentReceiptDialog(
                 ReceiptDetailRow("Account", "${item.accountCode} • ${item.accountLabel}")
                 ReceiptDetailRow("Method", item.payment.method)
                 ReceiptDetailRow("Date & Time", "$dateLabel • $timeLabel")
+                if (item.clearedWeeksLabel.isNotBlank()) {
+                    ReceiptDetailRow("For Week", item.clearedWeeksLabel)
+                }
                 if (item.payment.notes.isNotBlank()) {
                     ReceiptDetailRow("Note", item.payment.notes)
                 }
@@ -487,6 +494,7 @@ fun PaymentReceiptDialog(
                             appendLine("Customer: ${item.customerName}")
                             appendLine("Account: ${item.accountCode} (${item.accountLabel})")
                             appendLine("Paid: ${FinanceCalculator.formatInr(item.payment.amount)} via ${item.payment.method}")
+                            if (item.clearedWeeksLabel.isNotBlank()) appendLine("For: ${item.clearedWeeksLabel}")
                             append("Date: $dateLabel $timeLabel")
                         }
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager

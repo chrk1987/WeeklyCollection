@@ -1,5 +1,13 @@
 package com.example.ui.screens
 
+import com.example.ui.components.safeFileName
+import com.example.ui.components.rememberCsvExporter
+import com.example.domain.ReportExporter
+import com.example.domain.WeekState
+import com.example.domain.AccountSchedule
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.Share
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -158,6 +166,11 @@ fun CustomerDetailScreen(
     var showDeleteCustomerDialog by remember { mutableStateOf(false) }
     var accountPendingDelete by remember { mutableStateOf<FinanceAccountEntity?>(null) }
     var selectedReceiptItem by remember { mutableStateOf<PaymentWithContext?>(null) }
+    var showShareMenu by remember { mutableStateOf(false) }
+    val csvExporter = rememberCsvExporter { msg ->
+        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+    }
+    val sheetFileName = "WeeklyCollect_${safeFileName(customer.fullName)}.csv"
 
     if (selectedReceiptItem != null) {
         PaymentReceiptDialog(
@@ -273,6 +286,53 @@ fun CustomerDetailScreen(
                     }
                 }
                 Row {
+                    Box {
+                        IconButton(
+                            onClick = { showShareMenu = true },
+                            modifier = Modifier.testTag("detail_share_statement_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Share,
+                                contentDescription = "Share or export customer",
+                                tint = DualEmeraldText
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showShareMenu,
+                            onDismissRequest = { showShareMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Share statement (WhatsApp text)") },
+                                onClick = {
+                                    showShareMenu = false
+                                    val text = ReportExporter.customerStatementText(
+                                        cwa = customerBundle,
+                                        agentName = uiState.agentProfile.agentName
+                                    )
+                                    val send = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, text)
+                                    }
+                                    runCatching { context.startActivity(Intent.createChooser(send, "Share statement")) }
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Download sheet (Excel CSV)") },
+                                onClick = {
+                                    showShareMenu = false
+                                    csvExporter.download(sheetFileName, ReportExporter.customerSheetCsv(customerBundle))
+                                },
+                                modifier = Modifier.testTag("detail_download_sheet")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Share sheet (Excel CSV)") },
+                                onClick = {
+                                    showShareMenu = false
+                                    csvExporter.share(sheetFileName, ReportExporter.customerSheetCsv(customerBundle))
+                                }
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = { onEditCustomer(customer) },
                         modifier = Modifier.testTag("detail_edit_customer_button")
@@ -481,7 +541,8 @@ fun CustomerDetailScreen(
                             Column {
                                 Text("Aadhaar Number", style = MaterialTheme.typography.labelSmall, color = TextMuted, maxLines = 1, softWrap = false)
                                 Text(
-                                    text = if (showFullAadhaar) FinanceCalculator.formatAadhaar(customer.aadhaarNumber)
+                                    text = if (customer.aadhaarNumber.isBlank()) "Not provided"
+                                    else if (showFullAadhaar) FinanceCalculator.formatAadhaar(customer.aadhaarNumber)
                                     else FinanceCalculator.maskAadhaar(customer.aadhaarNumber),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TextPrimary,
@@ -847,6 +908,10 @@ fun CustomerDetailScreen(
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis
                         )
+                        customerBundle.schedules[account.id]?.let { schedule ->
+                            Spacer(modifier = Modifier.height(6.dp))
+                            WeekScheduleSection(schedule = schedule)
+                        }
 
                         Spacer(modifier = Modifier.height(10.dp))
                         Row(
@@ -1019,6 +1084,13 @@ fun CustomerDetailScreen(
                                     maxLines = 1,
                                     softWrap = false
                                 )
+                                if (pCtx.clearedWeeksLabel.isNotBlank()) {
+                                    Text(
+                                        text = "For: ${pCtx.clearedWeeksLabel}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = DualBlueText
+                                    )
+                                }
                                 if (pCtx.payment.notes.isNotBlank()) {
                                     Text(
                                         text = pCtx.payment.notes,
@@ -1046,6 +1118,83 @@ fun CustomerDetailScreen(
             }
 
             item { Spacer(modifier = Modifier.height(10.dp)) }
+        }
+    }
+}
+
+/** Week-by-week instalments: which weeks are paid (and when), overdue, and upcoming. */
+@Composable
+private fun WeekScheduleSection(schedule: AccountSchedule) {
+    var expanded by remember(schedule.account.id) { mutableStateOf(false) }
+    val overdueCount = schedule.overdueWeeks.size
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { expanded = !expanded }
+                .padding(vertical = 4.dp)
+                .testTag("week_schedule_toggle_${schedule.account.id}"),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = buildString {
+                    append("Weeks: ${schedule.weeksFullyPaid} paid")
+                    if (overdueCount > 0) append(" • $overdueCount overdue")
+                    append(" • ${schedule.weeksRemaining} to pay")
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = if (overdueCount > 0) StatusOverdueText else DualBlueText,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(
+                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = if (expanded) "Hide weeks" else "Show weeks",
+                tint = TextMuted,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        if (expanded) {
+            schedule.weeks.forEach { week ->
+                val color = when (week.state) {
+                    WeekState.PAID -> DualEmeraldText
+                    WeekState.OVERDUE -> StatusOverdueText
+                    WeekState.PARTIAL -> StatusPartialText
+                    WeekState.DUE_TODAY -> TextPrimary
+                    WeekState.UPCOMING -> TextMuted
+                }
+                val detail = when {
+                    week.paidAmount > 0L -> {
+                        val timing = when {
+                            week.paidLate -> " (late)"
+                            week.paidInAdvance -> " (advance)"
+                            else -> ""
+                        }
+                        val amount = if (week.state == WeekState.PAID) FinanceCalculator.formatInr(week.paidAmount)
+                        else "${FinanceCalculator.formatInr(week.paidAmount)}/${FinanceCalculator.formatInr(week.amountDue)}"
+                        "$amount paid ${week.lastPaidOn?.let { DateHelper.formatShortDate(it) }}$timing"
+                    }
+                    else -> "${FinanceCalculator.formatInr(week.amountDue)} ${week.state.label.lowercase()}"
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Wk ${week.weekNumber} • ${DateHelper.formatDayHeaderDate(week.dueEpochDay)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = color
+                    )
+                    Text(
+                        text = detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = color,
+                        fontWeight = if (week.state == WeekState.OVERDUE) FontWeight.SemiBold else FontWeight.Normal
+                    )
+                }
+            }
         }
     }
 }

@@ -507,4 +507,221 @@ class ExampleRobolectricTest {
         assertEquals(9_000L, metrics.monthlyReport.weeklyChartPoints.sumOf { it.expected })
         assertEquals(4_700L, metrics.monthlyReport.weeklyChartPoints.sumOf { it.collected })
     }
+
+    @Test
+    fun recordWeeksAlreadyPaid_createsExactWeeksOnCollectionDayWithoutDuplicates() = runTest {
+        val custId = repository.saveCustomer(
+            CustomerEntity(firstName = "Old", lastName = "Customer", phoneNumber = "9888888888", aadhaarNumber = "", placeArea = "Market")
+        )
+        val today = DateHelper.todayEpochDay()
+        val givenDate = today - 50L
+        // Collection weekday differs from the given weekday: first due is 3 days after given date
+        val collectionDay = DateHelper.collectionDayForEpochDay(givenDate + 3L)
+        val firstDue = givenDate + 3L
+        val acctId = repository.saveAccount(
+            FinanceAccountEntity(
+                customerId = custId,
+                accountCode = "",
+                label = "Existing Loan",
+                principalAmount = 10_000L,
+                weeklyAmount = 600L,
+                collectionDayNumber = collectionDay.dayNumber,
+                totalWeeks = 20,
+                startDateEpochDay = givenDate
+            )
+        )
+        val account = db.weeklyCollectDao().getAllAccountsOnce().first { it.id == acctId }
+
+        // 7 instalments are due so far (firstDue .. firstDue + 42 <= today); customer paid 5
+        assertEquals(7, DateHelper.dueWeeksThrough(givenDate, collectionDay.dayNumber, 20, today))
+        assertEquals(5, repository.recordWeeksAlreadyPaid(account, "Cash", weeksAlreadyPaid = 5))
+
+        val paymentDates = db.weeklyCollectDao().getAllPaymentsOnce()
+            .filter { it.accountId == acctId }
+            .map { it.paymentDateEpochDay }
+            .sorted()
+        assertEquals((0 until 5).map { firstDue + it * 7L }, paymentDates)
+        assertTrue(paymentDates.all { DateHelper.collectionDayForEpochDay(it) == collectionDay })
+
+        // Re-running never duplicates; asking for more than is due caps at the due count
+        assertEquals(0, repository.recordWeeksAlreadyPaid(account, "Cash", weeksAlreadyPaid = 5))
+        assertEquals(2, repository.recordWeeksAlreadyPaid(account, "Cash", weeksAlreadyPaid = 20))
+        assertEquals(7, db.weeklyCollectDao().getAllPaymentsOnce().count { it.accountId == acctId })
+    }
+
+    @Test
+    fun agendaStatus_isDateWise_andFutureGivenDateIsPlanned() {
+        val mon16 = java.time.LocalDate.of(2025, 6, 16).toEpochDay()
+        val wed18 = mon16 + 2L
+        val customers = listOf(
+            CustomerEntity(id = 1L, firstName = "A", lastName = "One", phoneNumber = "9000000001", aadhaarNumber = "", placeArea = "X"),
+            CustomerEntity(id = 2L, firstName = "B", lastName = "Two", phoneNumber = "9000000002", aadhaarNumber = "", placeArea = "X")
+        )
+        fun acct(id: Long, day: CollectionDay, given: Long, principal: Long = 10_000L) = FinanceAccountEntity(
+            id = id,
+            customerId = if (id % 2L == 0L) 2L else 1L,
+            accountCode = "WC-$id",
+            label = "L$id",
+            principalAmount = principal,
+            weeklyAmount = FinanceCalculator.calculateWeeklyPayment(principal),
+            collectionDayNumber = day.dayNumber,
+            totalWeeks = 20,
+            startDateEpochDay = given
+        )
+        val accounts = listOf(
+            acct(1L, CollectionDay.MONDAY, mon16 - 14L),          // Monday already passed unpaid
+            acct(2L, CollectionDay.FRIDAY, mon16 - 17L),          // has arrears, but Friday is later this week
+            acct(3L, CollectionDay.WEDNESDAY, wed18),             // given today, due today
+            acct(4L, CollectionDay.MONDAY, mon16 + 7L, 50_000L)   // planned for next Monday
+        )
+
+        val metrics = DashboardCalculator.calculate(
+            customers = customers,
+            accounts = accounts,
+            payments = emptyList(),
+            referenceTodayEpochDay = wed18
+        )
+        val statusById = metrics.agendaItems.associate { it.account.id to it.status }
+
+        assertEquals(com.example.domain.PaymentStatus.OVERDUE, statusById[1L])
+        assertEquals(com.example.domain.PaymentStatus.UPCOMING, statusById[2L])
+        assertEquals(com.example.domain.PaymentStatus.PENDING, statusById[3L])
+        assertFalse(statusById.containsKey(4L)) // planned account is not in this week's agenda
+
+        assertEquals(30_000L, metrics.dashboard.totalFinanceGiven)
+        assertEquals(3, metrics.dashboard.activeAccountsCount)
+        assertEquals(listOf(4L), metrics.dashboard.plannedDisbursements.map { it.account.id })
+        assertEquals(50_000L, metrics.dashboard.plannedTotal)
+        assertEquals(1, metrics.weeklyDashboard.overdueAccountsCount)
+    }
+
+    @Test
+    fun latePayment_isCreditedToItsFixedCollectionDayWeek() {
+        val wed4 = java.time.LocalDate.of(2025, 6, 4).toEpochDay()
+        val customers = listOf(
+            CustomerEntity(id = 1L, firstName = "W", lastName = "Village", phoneNumber = "9000000003", aadhaarNumber = "", placeArea = "X")
+        )
+        // Wednesday village: given Wed June 4 -> dues June 4, 11, 18, 25 ...
+        val account = FinanceAccountEntity(
+            id = 1L, customerId = 1L, accountCode = "WC-1", label = "L",
+            principalAmount = 10_000L, weeklyAmount = 600L,
+            collectionDayNumber = CollectionDay.WEDNESDAY.dayNumber,
+            totalWeeks = 20, startDateEpochDay = wed4
+        )
+        fun pay(id: Long, day: Long) = PaymentEntity(id = id, accountId = 1L, customerId = 1L, amount = 600L, paymentDateEpochDay = day, method = "Cash")
+
+        // Wed June 18 instalment paid one day late on Thursday June 19 -> that week is PAID
+        val thu19 = wed4 + 15L
+        val paidThursday = DashboardCalculator.calculate(
+            customers, listOf(account), listOf(pay(1, wed4), pay(2, wed4 + 7L), pay(3, thu19)),
+            referenceTodayEpochDay = thu19
+        ).agendaItems.single()
+        assertEquals(com.example.domain.PaymentStatus.PAID, paidThursday.status)
+
+        // June 18 instalment paid late on Tue June 24: clears June 18 arrears; Wed June 25 stays
+        // on Wednesday and is just Upcoming (not pre-paid, not overdue)
+        val tue24 = wed4 + 20L
+        val paidNextTuesday = DashboardCalculator.calculate(
+            customers, listOf(account), listOf(pay(1, wed4), pay(2, wed4 + 7L), pay(3, tue24)),
+            referenceTodayEpochDay = tue24
+        ).agendaItems.single()
+        assertEquals(wed4 + 21L, paidNextTuesday.dueEpochDay)
+        assertEquals(com.example.domain.PaymentStatus.UPCOMING, paidNextTuesday.status)
+        assertEquals(0L, paidNextTuesday.paidThisWeek)
+    }
+
+    @Test
+    fun doublePaymentOnTuesday_clearsLateWeekAndNextWeek_andFeedsReports() {
+        val wed4 = java.time.LocalDate.of(2025, 6, 4).toEpochDay()
+        val tue24 = wed4 + 20L
+        val customer = CustomerEntity(id = 1L, firstName = "Ravi", lastName = "K", phoneNumber = "9000000004", aadhaarNumber = "", placeArea = "Anna Colony")
+        val account = FinanceAccountEntity(
+            id = 1L, customerId = 1L, accountCode = "WC-1", label = "Shop",
+            principalAmount = 10_000L, weeklyAmount = 600L,
+            collectionDayNumber = CollectionDay.WEDNESDAY.dayNumber,
+            totalWeeks = 20, startDateEpochDay = wed4
+        )
+        // Paid Wk1, Wk2 on time; missed Wed 18; paid ₹1,200 on Tue 24 for 18th + 25th
+        val payments = listOf(
+            PaymentEntity(id = 1L, accountId = 1L, customerId = 1L, amount = 600L, paymentDateEpochDay = wed4, method = "Cash"),
+            PaymentEntity(id = 2L, accountId = 1L, customerId = 1L, amount = 600L, paymentDateEpochDay = wed4 + 7L, method = "Cash"),
+            PaymentEntity(id = 3L, accountId = 1L, customerId = 1L, amount = 1_200L, paymentDateEpochDay = tue24, method = "UPI")
+        )
+
+        val schedule = com.example.domain.InstalmentSchedule.build(account, payments, tue24)
+        assertEquals(listOf(3, 4), schedule.clearedByPayment.getValue(3L).map { it.weekNumber })
+        assertTrue(schedule.weeks[2].paidLate)
+        assertTrue(schedule.weeks[3].paidInAdvance)
+        assertEquals(4, schedule.weeksFullyPaid)
+        assertEquals(0, schedule.overdueWeeks.size)
+        assertEquals(9_600L, schedule.remainingAmount)
+
+        val metrics = DashboardCalculator.calculate(listOf(customer), listOf(account), payments, referenceTodayEpochDay = tue24)
+        // Wed 25 already paid in advance, and the ₹1,200 counts as this week's cash collection
+        assertEquals(com.example.domain.PaymentStatus.PAID, metrics.agendaItems.single().status)
+        assertEquals(1_200L, metrics.weeklyDashboard.totalCollected)
+        assertTrue(metrics.paymentHistory.first { it.payment.id == 3L }.clearedWeeksLabel.contains("Wk 3"))
+
+        val cwa = metrics.customersWithAccounts.single()
+        val csv = com.example.domain.ReportExporter.periodReportCsv(listOf(cwa), "Weekly Report", tue24 - 1L, tue24 + 5L, tue24)
+        assertTrue(csv.contains("Anna Colony,Ravi K,9000000004,WC-1,Wednesday"))
+        assertTrue(csv.contains("Village Summary"))
+
+        val text = com.example.domain.ReportExporter.customerStatementText(cwa, "Agent", tue24)
+        assertTrue(text.contains("Village: Anna Colony"))
+        assertTrue(text.contains("(late)"))
+        assertTrue(text.contains("(advance)"))
+        assertTrue(text.contains("Balance: ₹9,600 (16 weeks)"))
+
+        val ledger = com.example.domain.ReportExporter.customerLedgerCsv(listOf(cwa), tue24)
+        val ledgerRow = ledger.lines().first { it.startsWith("Anna Colony,Ravi K") }
+        assertTrue(ledgerRow.contains("18 Jun Paid late 24 Jun"))
+        assertTrue(ledgerRow.contains("25 Jun Paid early 24 Jun"))
+        assertTrue(ledger.contains("Wk 20"))
+
+        val sheet = com.example.domain.ReportExporter.customerSheetCsv(cwa, tue24)
+        assertTrue(sheet.lines().any { it.startsWith("Wk 3,18 Jun 2025,600,600,24 Jun 2025,Late,Paid,10200") })
+        assertTrue(sheet.lines().any { it.startsWith("Wk 5,02 Jul 2025,600,0,,,Upcoming,9600") })
+    }
+
+    @Test
+    fun agenda_canBrowsePastAndNextWeeks() {
+        val wed4 = java.time.LocalDate.of(2025, 6, 4).toEpochDay()
+        val tue24 = wed4 + 20L
+        val customer = CustomerEntity(id = 1L, firstName = "P", lastName = "Q", phoneNumber = "9000000005", aadhaarNumber = "", placeArea = "X")
+        val account = FinanceAccountEntity(
+            id = 1L, customerId = 1L, accountCode = "WC-1", label = "L",
+            principalAmount = 10_000L, weeklyAmount = 600L,
+            collectionDayNumber = CollectionDay.WEDNESDAY.dayNumber,
+            totalWeeks = 20, startDateEpochDay = wed4
+        )
+        val payments = listOf(
+            PaymentEntity(id = 1L, accountId = 1L, customerId = 1L, amount = 600L, paymentDateEpochDay = wed4, method = "Cash"),
+            PaymentEntity(id = 2L, accountId = 1L, customerId = 1L, amount = 600L, paymentDateEpochDay = wed4 + 7L, method = "Cash"),
+            PaymentEntity(id = 3L, accountId = 1L, customerId = 1L, amount = 600L, paymentDateEpochDay = tue24, method = "Cash")
+        )
+        fun weekItem(offset: Int) = DashboardCalculator.calculate(
+            listOf(customer), listOf(account), payments, referenceTodayEpochDay = tue24, agendaWeekOffset = offset
+        ).agendaWeekItems.single()
+
+        // Last week (Wed 18): paid late on Tue 24
+        val lastWeek = weekItem(-1)
+        assertEquals(wed4 + 14L, lastWeek.dueEpochDay)
+        assertEquals(com.example.domain.PaymentStatus.PAID, lastWeek.status)
+        assertEquals(3, lastWeek.currentWeekNumber)
+        assertEquals(tue24, lastWeek.lastPaidOnEpochDay)
+        assertTrue(lastWeek.paidLate)
+
+        // 3 weeks ago (Wed 4): paid on time
+        val firstWeek = weekItem(-3)
+        assertEquals(1, firstWeek.currentWeekNumber)
+        assertFalse(firstWeek.paidLate)
+
+        // Next week (Wed Jul 2) is upcoming; before the loan started there is nothing
+        assertEquals(com.example.domain.PaymentStatus.UPCOMING, weekItem(1).status)
+        assertTrue(
+            DashboardCalculator.calculate(listOf(customer), listOf(account), payments, referenceTodayEpochDay = tue24, agendaWeekOffset = -4)
+                .agendaWeekItems.isEmpty()
+        )
+    }
 }

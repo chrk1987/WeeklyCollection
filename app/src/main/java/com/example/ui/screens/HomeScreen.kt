@@ -1,5 +1,13 @@
 package com.example.ui.screens
 
+import com.example.domain.PlannedDisbursement
+import com.example.domain.CollectionDay
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -98,8 +106,11 @@ fun HomeScreen(
     onNavigateToCustomers: () -> Unit,
     onOpenCustomerDetail: (Long) -> Unit,
     onOpenMonthlyReport: () -> Unit,
+    onPlanFinance: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    // Finance Given is hidden until the agent taps the eye icon
+    var showFinanceGiven by rememberSaveable { mutableStateOf(false) }
     val todayDay = DateHelper.todayCollectionDay()
     val todayEpoch = DateHelper.todayEpochDay()
     val dashboard = uiState.dashboard
@@ -140,7 +151,8 @@ fun HomeScreen(
                 PaymentStatus.OVERDUE -> 0
                 PaymentStatus.PARTIAL -> 1
                 PaymentStatus.PENDING -> 2
-                PaymentStatus.PAID -> 3
+                PaymentStatus.UPCOMING -> 3
+                PaymentStatus.PAID -> 4
             }
         }
 
@@ -531,19 +543,31 @@ fun HomeScreen(
                             color = TextSecondary,
                             maxLines = 1,
                             softWrap = false,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = if (showFinanceGiven) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = if (showFinanceGiven) "Hide finance given" else "Show finance given",
+                            tint = TextMuted,
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(50))
+                                .clickable { showFinanceGiven = !showFinanceGiven }
+                                .padding(5.dp)
+                                .testTag("toggle_finance_given_button")
                         )
                     }
                     Spacer(modifier = Modifier.height(10.dp))
                     CurrencyText(
-                        text = FinanceCalculator.formatInr(dashboard.totalFinanceGiven),
+                        text = if (showFinanceGiven) FinanceCalculator.formatInr(dashboard.totalFinanceGiven) else "₹ ••••••",
                         style = MaterialTheme.typography.headlineSmall,
                         color = TextPrimary
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     val totalWeeklyPortfolio = FinanceCalculator.calculateWeeklyPayment(dashboard.totalFinanceGiven)
                     Text(
-                        text = "${FinanceCalculator.formatInr(totalWeeklyPortfolio)}/wk rate",
+                        text = if (showFinanceGiven) "${FinanceCalculator.formatInr(totalWeeklyPortfolio)}/wk rate" else "Tap eye to view",
                         style = MaterialTheme.typography.bodySmall,
                         color = DualEmeraldText,
                         fontWeight = FontWeight.Medium,
@@ -617,6 +641,49 @@ fun HomeScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+        }
+
+        // Upcoming Disbursements (finance planned with a future given date)
+        item {
+            SectionHeader(
+                title = "Upcoming Disbursements",
+                subtitle = if (dashboard.plannedDisbursements.isEmpty()) {
+                    "Plan money to give next week"
+                } else {
+                    "${dashboard.plannedDisbursements.size} planned • ${FinanceCalculator.formatInr(dashboard.plannedTotal)} cash needed"
+                },
+                actionLabel = "Plan",
+                onActionClick = onPlanFinance
+            )
+        }
+        if (dashboard.plannedDisbursements.isEmpty()) {
+            item {
+                OutlinedButton(
+                    onClick = onPlanFinance,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .testTag("plan_finance_button"),
+                    shape = RoundedCornerShape(11.dp),
+                    border = BorderStroke(1.dp, DualBlueBorder),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = DualBlueSoft,
+                        contentColor = DualBlueText
+                    )
+                ) {
+                    Icon(Icons.Rounded.EventAvailable, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Plan Finance for Next Week", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        } else {
+            items(dashboard.plannedDisbursements, key = { "planned_${it.account.id}" }) { planned ->
+                PlannedDisbursementRow(
+                    planned = planned,
+                    todayEpoch = todayEpoch,
+                    onClick = { onOpenCustomerDetail(planned.customer.id) }
+                )
             }
         }
 
@@ -843,6 +910,79 @@ private fun HomeAgendaItemRow(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlannedDisbursementRow(
+    planned: PlannedDisbursement,
+    todayEpoch: Long,
+    onClick: () -> Unit
+) {
+    val daysAway = planned.account.startDateEpochDay - todayEpoch
+    val whenLabel = when (daysAway) {
+        1L -> "Tomorrow"
+        else -> "In $daysAway days"
+    }
+    FintechCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .testTag("planned_disbursement_${planned.account.id}"),
+        contentPadding = 12.dp
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(DualBlueSoft),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.EventAvailable,
+                    contentDescription = null,
+                    tint = DualBlueText,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = planned.customer.fullName,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${DateHelper.formatDayHeaderDate(planned.account.startDateEpochDay)} • $whenLabel • " +
+                        "collect ${CollectionDay.fromDayNumber(planned.account.collectionDayNumber).shortLabel}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                CurrencyText(
+                    text = FinanceCalculator.formatInr(planned.account.principalAmount),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = DualBlueText
+                )
+                Text(
+                    text = "${FinanceCalculator.formatInr(planned.account.weeklyAmount)}/wk",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted,
+                    maxLines = 1
+                )
             }
         }
     }

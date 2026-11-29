@@ -52,6 +52,11 @@ data class WeeklyCollectUiState(
     val collectionSearchQuery: String = "",
     val monthlyReport: MonthlyReportSummary = MonthlyReportSummary(),
     val reportMonthOffset: Int = 0,
+    /** Week shown in Agenda: 0 = this week, -1 = last week, +1 = next week. */
+    val agendaWeekOffset: Int = 0,
+    val agendaWeekStart: Long = DateHelper.currentWeekStartEpochDay(),
+    val agendaWeekItems: List<AgendaAccountItem> = emptyList(),
+    val agendaWeekDayCounts: Map<CollectionDay, Int> = emptyMap(),
     val agentProfile: AgentProfileEntity = AgentProfileEntity(),
     val hasLocalSnapshot: Boolean = false,
     val isLoaded: Boolean = false
@@ -69,6 +74,7 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
     private val _collectionMethodFilter = MutableStateFlow<PaymentMethod?>(null)
     private val _collectionSearchQuery = MutableStateFlow("")
     private val _reportMonthOffset = MutableStateFlow(0)
+    private val _agendaWeekOffset = MutableStateFlow(0)
     private val _hasLocalSnapshot = MutableStateFlow(repository.hasLocalSnapshot())
 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -104,9 +110,10 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
     private val reportMetaFlow = combine(
         _selectedDashboardPeriod,
         _reportMonthOffset,
-        _hasLocalSnapshot
-    ) { dashboardPeriod, monthOffset, hasSnapshot ->
-        ReportMetaParams(dashboardPeriod, monthOffset, hasSnapshot)
+        _hasLocalSnapshot,
+        _agendaWeekOffset
+    ) { dashboardPeriod, monthOffset, hasSnapshot, weekOffset ->
+        ReportMetaParams(dashboardPeriod, monthOffset, hasSnapshot, weekOffset)
     }
 
     val uiState: StateFlow<WeeklyCollectUiState> = combine(
@@ -122,7 +129,8 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
             filters = filters,
             dashboardPeriod = reportMeta.dashboardPeriod,
             monthOffset = reportMeta.monthOffset,
-            hasSnapshot = reportMeta.hasSnapshot
+            hasSnapshot = reportMeta.hasSnapshot,
+            agendaWeekOffset = reportMeta.agendaWeekOffset
         )
     }.stateIn(
         scope = viewModelScope,
@@ -138,13 +146,15 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
         filters: FilterParams,
         dashboardPeriod: DashboardPeriod,
         monthOffset: Int,
-        hasSnapshot: Boolean
+        hasSnapshot: Boolean,
+        agendaWeekOffset: Int
     ): WeeklyCollectUiState {
         val metrics = DashboardCalculator.calculate(
             customers = customers,
             accounts = accounts,
             payments = payments,
-            monthOffset = monthOffset
+            monthOffset = monthOffset,
+            agendaWeekOffset = agendaWeekOffset
         )
 
         return WeeklyCollectUiState(
@@ -156,6 +166,10 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
             agendaStatusFilter = filters.statusFilter,
             allAgendaItems = metrics.agendaItems,
             dayCounts = metrics.dayCounts,
+            agendaWeekOffset = agendaWeekOffset,
+            agendaWeekStart = metrics.agendaWeekStart,
+            agendaWeekItems = metrics.agendaWeekItems,
+            agendaWeekDayCounts = metrics.agendaWeekDayCounts,
             customers = metrics.customersWithAccounts,
             customerSearchQuery = filters.customerQuery,
             payments = metrics.paymentHistory,
@@ -193,6 +207,11 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
         _collectionSearchQuery.value = query
     }
 
+    /** Browse Agenda weeks: back up to a year, ahead up to 4 weeks. 0 resets to this week. */
+    fun shiftAgendaWeek(delta: Int) {
+        _agendaWeekOffset.value = if (delta == 0) 0 else (_agendaWeekOffset.value + delta).coerceIn(-52, 4)
+    }
+
     fun shiftReportMonth(delta: Int) {
         val next = (_reportMonthOffset.value + delta).coerceIn(-12, 0)
         _reportMonthOffset.value = next
@@ -210,8 +229,7 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
         initialCollectionDay: CollectionDay = DateHelper.todayCollectionDay(),
         initialTotalWeeks: Int = 20,
         initialActiveDateEpochDay: Long = DateHelper.todayEpochDay(),
-        autoCreateWeeklyPayments: Boolean = false,
-        includeCurrentWeekPayment: Boolean = false,
+        weeksAlreadyPaid: Int = 0,
         autoPaymentMethod: PaymentMethod = PaymentMethod.CASH
     ) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -228,6 +246,7 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
             )
             val savedCustomerId = repository.saveCustomer(entity)
             var createdPayments = 0
+            var plannedDate: Long? = null
             if (existingCustomer == null && initialAccountPrincipal != null && initialAccountPrincipal > 0L) {
                 val weekly = FinanceCalculator.calculateWeeklyPayment(initialAccountPrincipal)
                 val newAccount = FinanceAccountEntity(
@@ -241,17 +260,21 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
                     startDateEpochDay = initialActiveDateEpochDay
                 )
                 val savedAccountId = repository.saveAccount(newAccount)
-                if (autoCreateWeeklyPayments) {
-                    createdPayments = repository.autoCreateWeeklyPaymentsForAccount(
+                if (initialActiveDateEpochDay > DateHelper.todayEpochDay()) {
+                    plannedDate = initialActiveDateEpochDay
+                } else if (weeksAlreadyPaid > 0) {
+                    createdPayments = repository.recordWeeksAlreadyPaid(
                         account = newAccount.copy(id = savedAccountId),
                         method = autoPaymentMethod.label,
-                        includeCurrentWeek = includeCurrentWeekPayment
+                        weeksAlreadyPaid = weeksAlreadyPaid
                     )
                 }
             }
             val msg = when {
                 existingCustomer != null -> "Customer ${entity.fullName} updated"
-                createdPayments > 0 -> "Added ${entity.fullName} with $createdPayments auto weekly payment(s)"
+                plannedDate != null ->
+                    "Added ${entity.fullName} • finance planned for ${DateHelper.formatFullDate(plannedDate)}"
+                createdPayments > 0 -> "Added ${entity.fullName} with $createdPayments paid week(s) recorded"
                 else -> "Customer ${entity.fullName} added"
             }
             _snackbarEvents.emit(msg)
@@ -274,8 +297,7 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
         totalWeeks: Int,
         activeDateEpochDay: Long = existingAccount?.startDateEpochDay ?: DateHelper.todayEpochDay(),
         isActive: Boolean = existingAccount?.isActive ?: true,
-        autoCreateWeeklyPayments: Boolean = false,
-        includeCurrentWeekPayment: Boolean = false,
+        weeksAlreadyPaid: Int = 0,
         autoPaymentMethod: PaymentMethod = PaymentMethod.CASH
     ) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -293,19 +315,22 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
                 isActive = isActive
             )
             val savedId = repository.saveAccount(account)
-            val createdCount = if (autoCreateWeeklyPayments) {
-                repository.autoCreateWeeklyPaymentsForAccount(
+            val isPlanned = activeDateEpochDay > DateHelper.todayEpochDay()
+            val createdCount = if (!isPlanned && weeksAlreadyPaid > 0) {
+                repository.recordWeeksAlreadyPaid(
                     account = account.copy(id = savedId),
                     method = autoPaymentMethod.label,
-                    includeCurrentWeek = includeCurrentWeekPayment
+                    weeksAlreadyPaid = weeksAlreadyPaid
                 )
             } else 0
 
             val msg = when {
+                isPlanned && existingAccount == null ->
+                    "Finance of ${FinanceCalculator.formatInr(principalAmount)} planned for ${DateHelper.formatFullDate(activeDateEpochDay)}"
                 createdCount > 0 && existingAccount == null ->
-                    "Account created with $createdCount auto weekly payment(s)"
+                    "Account created with $createdCount paid week(s) recorded"
                 createdCount > 0 ->
-                    "Updated account & auto-created $createdCount weekly payment(s)"
+                    "Updated account & recorded $createdCount paid week(s)"
                 existingAccount == null ->
                     "Finance account added (${FinanceCalculator.formatInr(weekly)}/wk)"
                 else ->
@@ -458,6 +483,7 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
     private data class ReportMetaParams(
         val dashboardPeriod: DashboardPeriod,
         val monthOffset: Int,
-        val hasSnapshot: Boolean
+        val hasSnapshot: Boolean,
+        val agendaWeekOffset: Int
     )
 }

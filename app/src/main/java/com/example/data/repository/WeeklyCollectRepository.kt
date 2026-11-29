@@ -7,6 +7,7 @@ import com.example.data.local.FinanceAccountEntity
 import com.example.data.local.PaymentEntity
 import com.example.data.local.SampleDataSeeder
 import com.example.data.local.WeeklyCollectDao
+import com.example.domain.DateHelper
 import com.example.domain.FinanceCalculator
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -110,56 +111,83 @@ class WeeklyCollectRepository(
     }
 
     /**
-     * Auto-creates weekly payment records starting from the account's active date
-     * (startDateEpochDay) for any week up to the current week that doesn't already
-     * have a payment logged.
+     * Auto-creates weekly payment records for every instalment due before the current week
+     * (or through the end of the current week when [includeCurrentWeek]) that doesn't already
+     * have a payment logged in that calendar week.
      */
     suspend fun autoCreateWeeklyPaymentsForAccount(
         account: FinanceAccountEntity,
         method: String,
         includeCurrentWeek: Boolean
     ): Int {
+        val currentWeekStart = DateHelper.currentWeekStartEpochDay()
+        return createWeeklyPayments(
+            account = account,
+            method = method,
+            lastDueEpochDay = if (includeCurrentWeek) currentWeekStart + 6L else currentWeekStart - 1L,
+            maxWeeks = account.totalWeeks,
+            notePrefix = "Auto-generated"
+        )
+    }
+
+    /**
+     * For an existing customer onboarded mid-loan: records exactly [weeksAlreadyPaid] weekly
+     * payments, one on each collection date starting from the given date. Weeks not yet due
+     * are never created; unpaid due weeks remain overdue.
+     */
+    suspend fun recordWeeksAlreadyPaid(
+        account: FinanceAccountEntity,
+        method: String,
+        weeksAlreadyPaid: Int
+    ): Int {
+        if (weeksAlreadyPaid <= 0) return 0
+        return createWeeklyPayments(
+            account = account,
+            method = method,
+            lastDueEpochDay = DateHelper.todayEpochDay(),
+            maxWeeks = weeksAlreadyPaid,
+            notePrefix = "Opening balance"
+        )
+    }
+
+    private suspend fun createWeeklyPayments(
+        account: FinanceAccountEntity,
+        method: String,
+        lastDueEpochDay: Long,
+        maxWeeks: Int,
+        notePrefix: String
+    ): Int {
         val weekly = FinanceCalculator.calculateWeeklyPayment(account.principalAmount)
         if (weekly <= 0L) return 0
 
-        val today = com.example.domain.DateHelper.todayEpochDay()
-        val currentWeekStart = com.example.domain.DateHelper.currentWeekStartEpochDay()
-        val endLimit = if (includeCurrentWeek) {
-            maxOf(today, currentWeekStart + (account.collectionDayNumber - 1))
-        } else {
-            currentWeekStart - 1L
-        }
-
-        if (account.startDateEpochDay > endLimit) return 0
+        val today = DateHelper.todayEpochDay()
+        val firstDue = DateHelper.firstDueEpochDay(account.startDateEpochDay, account.collectionDayNumber)
+        val weekLimit = minOf(maxWeeks, account.totalWeeks)
 
         val allExistingPayments = dao.getAllPaymentsOnce()
         val existingPayments = allExistingPayments.filter { it.accountId == account.id }
         var nextReceiptNum = nextReceiptSequenceStart(allExistingPayments)
         val toInsert = mutableListOf<PaymentEntity>()
-        var weekIndex = 0
-        var scheduledDay = account.startDateEpochDay
 
-        while (scheduledDay <= endLimit && weekIndex < account.totalWeeks) {
-            val windowEnd = scheduledDay + 6L
-            val alreadyRecorded = existingPayments.any {
-                it.paymentDateEpochDay in scheduledDay..windowEnd
-            }
-            if (!alreadyRecorded) {
-                toInsert.add(
-                    PaymentEntity(
-                        accountId = account.id,
-                        customerId = account.customerId,
-                        amount = weekly,
-                        paymentDateEpochDay = minOf(scheduledDay, today),
-                        paymentTimeMillis = com.example.domain.DateHelper.epochDayToMillis(minOf(scheduledDay, today)),
-                        method = method,
-                        notes = "Auto-generated Week ${weekIndex + 1} payment",
-                        receiptNumber = "RCP-${nextReceiptNum++}"
-                    )
+        // Weeks already covered by money received (credited oldest-first, any payment date)
+        val coveredWeeks = (existingPayments.filter { it.amount > 0L }.sumOf { it.amount } / weekly).toInt()
+
+        for (weekIndex in coveredWeeks until weekLimit) {
+            val dueDay = firstDue + weekIndex * 7L
+            if (dueDay > lastDueEpochDay) break
+            val paymentDay = minOf(dueDay, today)
+            toInsert.add(
+                PaymentEntity(
+                    accountId = account.id,
+                    customerId = account.customerId,
+                    amount = weekly,
+                    paymentDateEpochDay = paymentDay,
+                    paymentTimeMillis = DateHelper.epochDayToMillis(paymentDay),
+                    method = method,
+                    notes = "$notePrefix Week ${weekIndex + 1} payment",
+                    receiptNumber = "RCP-${nextReceiptNum++}"
                 )
-            }
-            weekIndex++
-            scheduledDay += 7L
+            )
         }
 
         if (toInsert.isNotEmpty()) {

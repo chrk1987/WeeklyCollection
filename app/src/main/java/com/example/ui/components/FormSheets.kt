@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import com.example.domain.WeekState
+import com.example.domain.InstalmentSchedule
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -38,6 +40,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -90,7 +93,7 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 
 @Composable
-private fun darkFieldColors() = OutlinedTextFieldDefaults.colors(
+internal fun darkFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedContainerColor = DarkSurface,
     unfocusedContainerColor = DarkSurface,
     focusedBorderColor = DualBlue,
@@ -102,7 +105,7 @@ private fun darkFieldColors() = OutlinedTextFieldDefaults.colors(
 )
 
 @Composable
-private fun blueFilterChipColors() = FilterChipDefaults.filterChipColors(
+internal fun blueFilterChipColors() = FilterChipDefaults.filterChipColors(
     containerColor = DarkSurfaceElevated,
     labelColor = TextSecondary,
     selectedContainerColor = DualBlueSoft,
@@ -110,7 +113,7 @@ private fun blueFilterChipColors() = FilterChipDefaults.filterChipColors(
 )
 
 @Composable
-private fun emeraldFilterChipColors() = FilterChipDefaults.filterChipColors(
+internal fun emeraldFilterChipColors() = FilterChipDefaults.filterChipColors(
     containerColor = DarkSurfaceElevated,
     labelColor = TextSecondary,
     selectedContainerColor = DualEmeraldSoft,
@@ -123,6 +126,7 @@ fun CustomerFormSheet(
     existingCustomer: CustomerEntity?,
     defaultWeeks: Int,
     defaultMethod: PaymentMethod,
+    initialGivenEpochDay: Long? = null,
     onDismiss: () -> Unit,
     onSave: (
         firstName: String,
@@ -135,12 +139,14 @@ fun CustomerFormSheet(
         initialDay: CollectionDay,
         initialWeeks: Int,
         initialActiveDateEpochDay: Long,
-        autoCreateWeeklyPayments: Boolean,
-        includeCurrentWeekPayment: Boolean,
+        weeksAlreadyPaid: Int,
         autoPaymentMethod: PaymentMethod
     ) -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden }
+    )
     var firstName by remember(existingCustomer) { mutableStateOf(existingCustomer?.firstName ?: "") }
     var lastName by remember(existingCustomer) { mutableStateOf(existingCustomer?.lastName ?: "") }
     var phone by remember(existingCustomer) { mutableStateOf(existingCustomer?.phoneNumber ?: "") }
@@ -150,10 +156,10 @@ fun CustomerFormSheet(
     var createInitialAccount by remember(existingCustomer) { mutableStateOf(existingCustomer == null) }
     var principalText by remember { mutableStateOf("10000") }
     var accountLabel by remember { mutableStateOf("Business Finance") }
-    var activeDateEpochDay by remember { mutableLongStateOf(DateHelper.todayEpochDay()) }
-    var selectedDay by remember { mutableStateOf(DateHelper.todayCollectionDay()) }
+    var activeDateEpochDay by remember { mutableLongStateOf(initialGivenEpochDay ?: DateHelper.todayEpochDay()) }
+    var selectedDay by remember { mutableStateOf(DateHelper.collectionDayForEpochDay(activeDateEpochDay)) }
     var autoCreatePayments by remember { mutableStateOf(false) }
-    var includeCurrentWeek by remember { mutableStateOf(false) }
+    var weeksPaid by remember { mutableIntStateOf(0) }
     var autoPaymentMethod by remember { mutableStateOf(defaultMethod) }
     var showActiveDatePicker by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -170,7 +176,6 @@ fun CustomerFormSheet(
                         pickerState.selectedDateMillis?.let { millis ->
                             val picked = DateHelper.millisToEpochDay(millis)
                             activeDateEpochDay = picked
-                            selectedDay = DateHelper.collectionDayForEpochDay(picked)
                         }
                         showActiveDatePicker = false
                     }
@@ -294,12 +299,12 @@ fun CustomerFormSheet(
                     aadhaar = input.filter { it.isDigit() }.take(12)
                     errorMessage = null
                 },
-                label = { Text("Aadhaar Number (12 digits) *", maxLines = 1, softWrap = false) },
+                label = { Text("Aadhaar Number (optional)", maxLines = 1, softWrap = false) },
                 supportingText = {
                     val formatted = if (aadhaar.isNotEmpty()) " • ${FinanceCalculator.formatAadhaar(aadhaar)}" else ""
                     Text("${aadhaar.length}/12 digits$formatted", maxLines = 1, softWrap = false)
                 },
-                isError = errorMessage != null && aadhaar.length < 12,
+                isError = errorMessage != null && aadhaar.isNotEmpty() && aadhaar.length < 12,
                 singleLine = true,
                 colors = darkFieldColors(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -441,61 +446,22 @@ fun CustomerFormSheet(
                                 referenceEpochDay = todayEpoch,
                                 totalWeeks = defaultWeeks
                             )
-                            val pastCompletedWeeks = DateHelper.completedWeeksBeforeCurrentWeek(activeDateEpochDay)
 
                             Text(
-                                text = "Active Date",
+                                text = "Given Date",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = DualBlueText,
                                 maxLines = 1,
                                 softWrap = false
                             )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                listOf(
-                                    "Today" to todayEpoch,
-                                    "1 Wk Ago" to (todayEpoch - 7L),
-                                    "2 Wks Ago" to (todayEpoch - 14L),
-                                    "4 Wks Ago" to (todayEpoch - 28L)
-                                ).forEach { (chipLabel, epoch) ->
-                                    FilterChip(
-                                        selected = activeDateEpochDay == epoch,
-                                        onClick = {
-                                            activeDateEpochDay = epoch
-                                            selectedDay = DateHelper.collectionDayForEpochDay(epoch)
-                                        },
-                                        label = { Text(chipLabel, maxLines = 1, softWrap = false) },
-                                        colors = blueFilterChipColors()
-                                    )
-                                }
-                                OutlinedButton(
-                                    onClick = { showActiveDatePicker = true },
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(1.dp, DarkBorder),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(34.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.CalendarMonth,
-                                        contentDescription = "Pick Active Date",
-                                        tint = DualBlueText,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = DateHelper.formatShortDate(activeDateEpochDay),
-                                        color = DualBlueText,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                            }
+                            GivenDateChips(
+                                selectedEpochDay = activeDateEpochDay,
+                                onSelect = { epoch ->
+                                    activeDateEpochDay = epoch
+                                },
+                                onOpenCalendar = { showActiveDatePicker = true },
+                                calendarTestTag = "customer_given_date_button"
+                            )
 
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
@@ -504,7 +470,7 @@ fun CustomerFormSheet(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = "Active ${DateHelper.formatFullDate(activeDateEpochDay)} • Week $calculatedWeek/$defaultWeeks (${selectedDay.shortLabel})",
+                                    text = "Given ${DateHelper.formatFullDate(activeDateEpochDay)} • Week $calculatedWeek/$defaultWeeks (${selectedDay.shortLabel})",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = TextSecondary,
                                     fontWeight = FontWeight.Medium,
@@ -539,112 +505,19 @@ fun CustomerFormSheet(
                                 }
                             }
 
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = DarkSurface,
-                                border = BorderStroke(1.dp, DarkBorder),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "Auto-create Weekly Payments",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = TextPrimary,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = if (pastCompletedWeeks > 0) {
-                                                    "$pastCompletedWeeks elapsed week(s) from active date"
-                                                } else {
-                                                    "Generate Week 1 payment on save"
-                                                },
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = TextMuted,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        Switch(
-                                            checked = autoCreatePayments,
-                                            onCheckedChange = { autoCreatePayments = it },
-                                            colors = SwitchDefaults.colors(
-                                                checkedThumbColor = PureWhite,
-                                                checkedTrackColor = DualEmerald
-                                            ),
-                                            modifier = Modifier.testTag("customer_auto_create_switch")
-                                        )
-                                    }
-
-                                    if (autoCreatePayments) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = "Include current week payment",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = TextSecondary,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            Switch(
-                                                checked = includeCurrentWeek,
-                                                onCheckedChange = { includeCurrentWeek = it },
-                                                colors = SwitchDefaults.colors(
-                                                    checkedThumbColor = PureWhite,
-                                                    checkedTrackColor = DualEmerald
-                                                )
-                                            )
-                                        }
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            PaymentMethod.entries.forEach { method ->
-                                                FilterChip(
-                                                    selected = autoPaymentMethod == method,
-                                                    onClick = { autoPaymentMethod = method },
-                                                    label = {
-                                                        Text(
-                                                            text = method.shortLabel,
-                                                            maxLines = 1,
-                                                            softWrap = false,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                    },
-                                                    colors = emeraldFilterChipColors(),
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                            }
-                                        }
-                                        val autoWeeksCount = (pastCompletedWeeks + if (includeCurrentWeek) 1 else 0).coerceIn(0, defaultWeeks)
-                                        Text(
-                                            text = "Auto-creates $autoWeeksCount payment(s) = ${FinanceCalculator.formatInr(autoWeeksCount * weekly)}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = DualEmeraldText,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
+                            WeeksAlreadyPaidSection(
+                                givenEpochDay = activeDateEpochDay,
+                                collectionDay = selectedDay,
+                                totalWeeks = defaultWeeks,
+                                weeklyAmount = weekly,
+                                enabled = autoCreatePayments,
+                                onEnabledChange = { autoCreatePayments = it },
+                                weeksPaid = weeksPaid,
+                                onWeeksPaidChange = { weeksPaid = it },
+                                method = autoPaymentMethod,
+                                onMethodChange = { autoPaymentMethod = it },
+                                switchTestTag = "customer_auto_create_switch"
+                            )
 
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
@@ -703,8 +576,8 @@ fun CustomerFormSheet(
                             errorMessage = "Please enter first and last name."
                         phone.length < 10 ->
                             errorMessage = "Please enter a valid 10-digit phone number."
-                        aadhaar.length < 12 ->
-                            errorMessage = "Please enter a valid 12-digit Aadhaar number."
+                        aadhaar.isNotEmpty() && aadhaar.length < 12 ->
+                            errorMessage = "Aadhaar must be 12 digits, or leave it empty."
                         placeArea.isBlank() ->
                             errorMessage = "Please enter the customer's place or area."
                         createInitialAccount && (principalText.toLongOrNull() ?: 0L) < 1000L ->
@@ -721,8 +594,7 @@ fun CustomerFormSheet(
                                 selectedDay,
                                 defaultWeeks,
                                 activeDateEpochDay,
-                                autoCreatePayments,
-                                includeCurrentWeek,
+                                if (autoCreatePayments) weeksPaid else 0,
                                 autoPaymentMethod
                             )
                         }
@@ -758,6 +630,7 @@ fun FinanceAccountFormSheet(
     existingAccount: FinanceAccountEntity?,
     defaultWeeks: Int,
     defaultMethod: PaymentMethod,
+    initialGivenEpochDay: Long? = null,
     onDismiss: () -> Unit,
     onSave: (
         label: String,
@@ -766,12 +639,14 @@ fun FinanceAccountFormSheet(
         totalWeeks: Int,
         activeDateEpochDay: Long,
         isActive: Boolean,
-        autoCreateWeeklyPayments: Boolean,
-        includeCurrentWeekPayment: Boolean,
+        weeksAlreadyPaid: Int,
         autoPaymentMethod: PaymentMethod
     ) -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden }
+    )
     var label by remember(existingAccount) {
         mutableStateOf(existingAccount?.label ?: "Business Finance")
     }
@@ -779,12 +654,12 @@ fun FinanceAccountFormSheet(
         mutableStateOf((existingAccount?.principalAmount ?: 10_000L).toString())
     }
     var activeDateEpochDay by remember(existingAccount) {
-        mutableLongStateOf(existingAccount?.startDateEpochDay ?: DateHelper.todayEpochDay())
+        mutableLongStateOf(existingAccount?.startDateEpochDay ?: initialGivenEpochDay ?: DateHelper.todayEpochDay())
     }
     var selectedDay by remember(existingAccount) {
         mutableStateOf(
             existingAccount?.let { CollectionDay.fromDayNumber(it.collectionDayNumber) }
-                ?: DateHelper.todayCollectionDay()
+                ?: DateHelper.collectionDayForEpochDay(activeDateEpochDay)
         )
     }
     var totalWeeks by remember(existingAccount) {
@@ -796,7 +671,7 @@ fun FinanceAccountFormSheet(
     var autoCreateWeeklyPayments by remember(existingAccount) {
         mutableStateOf(false)
     }
-    var includeCurrentWeek by remember { mutableStateOf(false) }
+    var weeksPaid by remember { mutableIntStateOf(0) }
     var autoPaymentMethod by remember { mutableStateOf(defaultMethod) }
     var showActiveDatePicker by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -809,7 +684,6 @@ fun FinanceAccountFormSheet(
         referenceEpochDay = todayEpoch,
         totalWeeks = totalWeeks
     )
-    val pastCompletedWeeks = DateHelper.completedWeeksBeforeCurrentWeek(activeDateEpochDay)
 
     if (showActiveDatePicker) {
         val pickerState = rememberDatePickerState(
@@ -823,7 +697,6 @@ fun FinanceAccountFormSheet(
                         pickerState.selectedDateMillis?.let { millis ->
                             val picked = DateHelper.millisToEpochDay(millis)
                             activeDateEpochDay = picked
-                            selectedDay = DateHelper.collectionDayForEpochDay(picked)
                         }
                         showActiveDatePicker = false
                     }
@@ -981,60 +854,20 @@ fun FinanceAccountFormSheet(
             }
 
             Text(
-                text = "Active Date",
+                text = "Given Date",
                 style = MaterialTheme.typography.labelMedium,
                 color = DualBlueText,
                 maxLines = 1,
                 softWrap = false
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                listOf(
-                    "Today" to todayEpoch,
-                    "1 Wk Ago" to (todayEpoch - 7L),
-                    "2 Wks Ago" to (todayEpoch - 14L),
-                    "4 Wks Ago" to (todayEpoch - 28L)
-                ).forEach { (chipLabel, epoch) ->
-                    FilterChip(
-                        selected = activeDateEpochDay == epoch,
-                        onClick = {
-                            activeDateEpochDay = epoch
-                            selectedDay = DateHelper.collectionDayForEpochDay(epoch)
-                        },
-                        label = { Text(chipLabel, maxLines = 1, softWrap = false) },
-                        colors = blueFilterChipColors()
-                    )
-                }
-                OutlinedButton(
-                    onClick = { showActiveDatePicker = true },
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, DarkBorder),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                    modifier = Modifier
-                        .height(34.dp)
-                        .testTag("account_active_date_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CalendarMonth,
-                        contentDescription = "Pick Active Date",
-                        tint = DualBlueText,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = DateHelper.formatShortDate(activeDateEpochDay),
-                        color = DualBlueText,
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-            }
+            GivenDateChips(
+                selectedEpochDay = activeDateEpochDay,
+                onSelect = { epoch ->
+                    activeDateEpochDay = epoch
+                },
+                onOpenCalendar = { showActiveDatePicker = true },
+                calendarTestTag = "account_active_date_button"
+            )
 
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -1051,7 +884,7 @@ fun FinanceAccountFormSheet(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Active: ${DateHelper.formatFullDate(activeDateEpochDay)}",
+                            text = "Given: ${DateHelper.formatFullDate(activeDateEpochDay)}",
                             style = MaterialTheme.typography.labelLarge,
                             color = TextPrimary,
                             maxLines = 1,
@@ -1170,113 +1003,19 @@ fun FinanceAccountFormSheet(
                 }
             }
 
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = DarkSurfaceElevated,
-                border = BorderStroke(1.dp, DarkBorder),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Auto-create Weekly Payments",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = TextPrimary,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = if (pastCompletedWeeks > 0) {
-                                    "Fill $pastCompletedWeeks elapsed week(s)"
-                                } else {
-                                    "Log initial weekly payment"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextMuted,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Switch(
-                            checked = autoCreateWeeklyPayments,
-                            onCheckedChange = { autoCreateWeeklyPayments = it },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = PureWhite,
-                                checkedTrackColor = DualEmerald
-                            ),
-                            modifier = Modifier.testTag("auto_create_weekly_payments_switch")
-                        )
-                    }
-
-                    if (autoCreateWeeklyPayments) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Include current week payment",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Switch(
-                                checked = includeCurrentWeek,
-                                onCheckedChange = { includeCurrentWeek = it },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = PureWhite,
-                                    checkedTrackColor = DualEmerald
-                                )
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            PaymentMethod.entries.forEach { method ->
-                                FilterChip(
-                                    selected = autoPaymentMethod == method,
-                                    onClick = { autoPaymentMethod = method },
-                                    label = {
-                                        Text(
-                                            text = method.shortLabel,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    },
-                                    colors = emeraldFilterChipColors(),
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
-                        val targetCount = (pastCompletedWeeks + if (includeCurrentWeek) 1 else 0).coerceIn(0, totalWeeks)
-                        Text(
-                            text = "Up to $targetCount payment(s) × ${FinanceCalculator.formatInr(calculatedWeekly)}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = DualEmeraldText,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
+            WeeksAlreadyPaidSection(
+                givenEpochDay = activeDateEpochDay,
+                collectionDay = selectedDay,
+                totalWeeks = totalWeeks,
+                weeklyAmount = calculatedWeekly,
+                enabled = autoCreateWeeklyPayments,
+                onEnabledChange = { autoCreateWeeklyPayments = it },
+                weeksPaid = weeksPaid,
+                onWeeksPaidChange = { weeksPaid = it },
+                method = autoPaymentMethod,
+                onMethodChange = { autoPaymentMethod = it },
+                switchTestTag = "auto_create_weekly_payments_switch"
+            )
 
             if (errorMessage != null) {
                 Text(
@@ -1298,8 +1037,7 @@ fun FinanceAccountFormSheet(
                             totalWeeks,
                             activeDateEpochDay,
                             isActive,
-                            autoCreateWeeklyPayments,
-                            includeCurrentWeek,
+                            if (autoCreateWeeklyPayments) weeksPaid else 0,
                             autoPaymentMethod
                         )
                     }
@@ -1337,7 +1075,10 @@ fun CollectPaymentSheet(
     onDismiss: () -> Unit,
     onSubmit: (account: FinanceAccountEntity, amount: Long, dateEpochDay: Long, method: PaymentMethod, notes: String) -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden }
+    )
     val customersWithAccounts = remember(customers) {
         customers.filter { it.accounts.isNotEmpty() }
     }
@@ -1640,28 +1381,46 @@ fun CollectPaymentSheet(
 
                 if (selectedAccount != null) {
                     val weekly = selectedAccount.weeklyAmount
-                    val alreadyPaid = agendaItemForSelected?.paidThisWeek ?: 0L
                     val rem = agendaItemForSelected?.remainingThisWeek ?: weekly
                     val typedAmt = amountText.toLongOrNull() ?: 0L
+                    val schedule = selectedCustomer?.schedules?.get(selectedAccount.id)
+                    // Everything due up to today plus this week's instalment, oldest first
+                    val allDueNow = (schedule?.weeks.orEmpty()
+                        .filter { it.state != WeekState.PAID && it.dueEpochDay <= DateHelper.currentWeekStartEpochDay() + 6L }
+                        .sumOf { it.remaining })
                     if (typedAmt > 0L) {
-                        val remainingAfter = (weekly - (alreadyPaid + typedAmt)).coerceAtLeast(0L)
-                        val impactText = when {
-                            remainingAfter > 0L ->
-                                "Partial • ${FinanceCalculator.formatInr(remainingAfter)} remains unpaid"
-                            alreadyPaid + typedAmt > weekly ->
-                                "Full + ${FinanceCalculator.formatInr((alreadyPaid + typedAmt) - weekly)} extra"
-                            else ->
-                                "Full weekly settlement • ₹0 balance"
-                        }
-                        Text(
-                            text = impactText,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (remainingAfter > 0L) TextSecondary else DualEmeraldText,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
+                        val cleared = InstalmentSchedule.previewNewPayment(
+                            account = selectedAccount,
+                            existingPayments = selectedCustomer?.payments.orEmpty(),
+                            amount = typedAmt,
+                            paymentEpochDay = selectedDateEpoch
                         )
+                        Text(
+                            text = "Clears: " + InstalmentSchedule.describeCleared(cleared, selectedDateEpoch, weekly),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = DualEmeraldText,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.testTag("payment_clears_preview")
+                        )
+                    }
+                    if (allDueNow > rem && allDueNow > 0L) {
+                        OutlinedButton(
+                            onClick = { amountText = allDueNow.toString() },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, DarkBorder),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .height(36.dp)
+                                .testTag("payment_quick_all_due")
+                        ) {
+                            Text(
+                                text = "Clear all due ${FinanceCalculator.formatInr(allDueNow)}",
+                                color = StatusOverdueText,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
 
                     Row(

@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import com.example.ui.components.rememberCsvExporter
+import com.example.domain.ReportExporter
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Download
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -173,6 +177,7 @@ fun MoreScreen(
         MoreSection.MONTHLY_REPORT -> MonthlyReportSubView(
             uiState = uiState,
             onShiftMonth = onShiftReportMonth,
+            onNotify = onNotify,
             onBack = { activeSection = MoreSection.HUB },
             modifier = modifier
         )
@@ -451,6 +456,7 @@ private fun SubViewTopBar(
 private fun MonthlyReportSubView(
     uiState: WeeklyCollectUiState,
     onShiftMonth: (Int) -> Unit,
+    onNotify: (String) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -493,6 +499,10 @@ private fun MonthlyReportSubView(
                         }
                     }
                 }
+            }
+
+            item {
+                ReportExportCard(uiState = uiState, monthLabel = report.monthLabel, onNotify = onNotify)
             }
 
             item {
@@ -1719,6 +1729,80 @@ private fun ProfileSubView(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/** Download customer-wise weekly / monthly reports as CSV (opens in Excel / Google Sheets). */
+@Composable
+private fun ReportExportCard(
+    uiState: WeeklyCollectUiState,
+    monthLabel: String,
+    onNotify: (String) -> Unit
+) {
+    val exporter = rememberCsvExporter(onNotify)
+
+    val today = DateHelper.todayEpochDay()
+    val weekStart = DateHelper.currentWeekStartEpochDay()
+    val weekEnd = weekStart + 6L
+    val (monthStart, monthEnd) = DateHelper.monthEpochBounds(uiState.reportMonthOffset)
+
+    fun weeklyCsv() = ReportExporter.periodReportCsv(
+        uiState.customers, "Weekly Report", weekStart, weekEnd, today
+    )
+    fun monthlyCsv() = ReportExporter.periodReportCsv(
+        uiState.customers, "Monthly Report $monthLabel", monthStart, monthEnd, today
+    )
+    val weeklyName = "WeeklyCollect_Week_${DateHelper.formatShortDate(weekStart).replace(' ', '-')}.csv"
+    val monthlyName = "WeeklyCollect_${monthLabel.replace(' ', '_')}.csv"
+    fun ledgerCsv() = ReportExporter.customerLedgerCsv(uiState.customers, today)
+    val ledgerName = "WeeklyCollect_Customer_Ledger_${DateHelper.formatShortDate(today).replace(' ', '-')}.csv"
+
+    FintechCard(contentPadding = 14.dp) {
+        Text(
+            text = "Download Customer Reports",
+            style = MaterialTheme.typography.titleSmall,
+            color = TextPrimary,
+            fontWeight = FontWeight.SemiBold
+        )
+        Text(
+            text = "Village-wise paid, pending & remaining, plus a week-by-week customer ledger (CSV for Excel)",
+            style = MaterialTheme.typography.bodySmall,
+            color = TextMuted
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        listOf(
+            Triple("This Week (${DateHelper.formatShortDate(weekStart)} – ${DateHelper.formatShortDate(weekEnd)})", weeklyName, ::weeklyCsv),
+            Triple(monthLabel, monthlyName, ::monthlyCsv),
+            Triple("All Customers – Week-wise Ledger", ledgerName, ::ledgerCsv)
+        ).forEachIndexed { index, (label, fileName, build) ->
+            if (index > 0) Spacer(modifier = Modifier.height(8.dp))
+            Text(label, style = MaterialTheme.typography.labelMedium, color = DualBlueText)
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { exporter.download(fileName, build()) },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, DualBlueBorder),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag(listOf("download_weekly_report", "download_monthly_report", "download_customer_ledger")[index])
+                ) {
+                    Icon(Icons.Rounded.Download, contentDescription = null, tint = DualBlueText, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Download", color = DualBlueText, maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = { exporter.share(fileName, build()) },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, DualEmeraldBorder),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.Share, contentDescription = null, tint = DualEmeraldText, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Share", color = DualEmeraldText, maxLines = 1)
                 }
             }
         }

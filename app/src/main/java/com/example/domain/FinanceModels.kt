@@ -35,7 +35,9 @@ enum class PaymentStatus(val label: String) {
     PAID("Paid"),
     PARTIAL("Partial"),
     PENDING("Pending"),
-    OVERDUE("Overdue")
+    OVERDUE("Overdue"),
+    /** Collection day is later this week: not yet due, so never counted as overdue. */
+    UPCOMING("Upcoming")
 }
 
 enum class PaymentMethod(val label: String, val shortLabel: String) {
@@ -163,6 +165,31 @@ object DateHelper {
         return ((days + 6L) / 7L).toInt().coerceAtLeast(0)
     }
 
+    /** Monday of the calendar week containing [epochDay]. */
+    fun weekStartOf(epochDay: Long): Long =
+        epochDay - (collectionDayForEpochDay(epochDay).dayNumber - 1)
+
+    /**
+     * First collection date of an account: the first [collectionDayNumber] weekday on or after
+     * the date the finance was given. Week N is due on firstDue + 7 * (N - 1).
+     */
+    fun firstDueEpochDay(givenEpochDay: Long, collectionDayNumber: Int): Long {
+        val givenDay = collectionDayForEpochDay(givenEpochDay).dayNumber
+        return givenEpochDay + ((collectionDayNumber - givenDay + 7) % 7)
+    }
+
+    /** Number of weekly instalments whose due date is on or before [throughEpochDay]. */
+    fun dueWeeksThrough(
+        givenEpochDay: Long,
+        collectionDayNumber: Int,
+        totalWeeks: Int,
+        throughEpochDay: Long
+    ): Int {
+        val firstDue = firstDueEpochDay(givenEpochDay, collectionDayNumber)
+        if (firstDue > throughEpochDay) return 0
+        return ((throughEpochDay - firstDue) / 7L + 1L).toInt().coerceAtMost(totalWeeks.coerceAtLeast(0))
+    }
+
     fun currentWeekStartEpochDay(): Long {
         val today = todayEpochDay()
         val todayDayNum = todayCollectionDay().dayNumber
@@ -227,7 +254,10 @@ data class AgendaAccountItem(
     val totalPaidOverall: Long,
     val totalLoanRepayable: Long,
     val weeksPaid: Int,
-    val currentWeekNumber: Int = 1
+    val currentWeekNumber: Int = 1,
+    /** Date the instalment for [dueEpochDay] was (last) paid, if any. */
+    val lastPaidOnEpochDay: Long? = null,
+    val paidLate: Boolean = false
 )
 
 data class CustomerWithAccounts(
@@ -236,7 +266,8 @@ data class CustomerWithAccounts(
     val payments: List<PaymentEntity>,
     val totalPrincipal: Long,
     val totalWeeklyDue: Long,
-    val totalCollected: Long
+    val totalCollected: Long,
+    val schedules: Map<Long, AccountSchedule> = emptyMap()
 )
 
 data class PaymentWithContext(
@@ -245,7 +276,9 @@ data class PaymentWithContext(
     val customerPlace: String,
     val accountCode: String,
     val accountLabel: String,
-    val accountWeeklyAmount: Long = 0L
+    val accountWeeklyAmount: Long = 0L,
+    /** Which instalment week(s) this payment cleared, e.g. "Wk 3 (18 Jun, late)". */
+    val clearedWeeksLabel: String = ""
 )
 
 enum class DashboardPeriod(val label: String) {
@@ -270,7 +303,15 @@ data class DashboardSummary(
     val todayExpected: Long = 0L,
     val todayCollected: Long = 0L,
     val todayPending: Long = 0L,
-    val todayMethodBreakdown: List<MethodBreakdown> = emptyList()
+    val todayMethodBreakdown: List<MethodBreakdown> = emptyList(),
+    /** Active accounts whose given date is in the future (planned disbursements). */
+    val plannedDisbursements: List<PlannedDisbursement> = emptyList(),
+    val plannedTotal: Long = 0L
+)
+
+data class PlannedDisbursement(
+    val account: FinanceAccountEntity,
+    val customer: CustomerEntity
 )
 
 data class WeeklyDashboardSummary(

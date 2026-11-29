@@ -57,6 +57,7 @@ import com.example.domain.PaymentMethod
 import com.example.ui.components.CollectPaymentSheet
 import com.example.ui.components.CustomerFormSheet
 import com.example.ui.components.FinanceAccountFormSheet
+import com.example.ui.components.PlanFinanceCustomerPicker
 import com.example.ui.screens.AgendaScreen
 import com.example.ui.screens.CollectionsScreen
 import com.example.ui.screens.CustomerDetailScreen
@@ -142,6 +143,10 @@ fun WeeklyCollectApp(
     var editingAccount by remember { mutableStateOf<FinanceAccountEntity?>(null) }
 
     var showCollectPaymentSheet by remember { mutableStateOf(false) }
+
+    // "Plan Finance" flow: pick a customer, then open a form pre-set to a future given date
+    var showPlanCustomerPicker by remember { mutableStateOf(false) }
+    var planGivenEpochDay by remember { mutableStateOf<Long?>(null) }
     var preselectedPaymentAccount by remember { mutableStateOf<FinanceAccountEntity?>(null) }
     var requestedMoreSection by remember { mutableStateOf<MoreSection?>(null) }
     var moreHubResetCounter by remember { mutableIntStateOf(0) }
@@ -255,6 +260,7 @@ fun WeeklyCollectApp(
                     },
                     onNavigateToAgendaToday = {
                         viewModel.selectAgendaDay(DateHelper.todayCollectionDay())
+                        viewModel.shiftAgendaWeek(0)
                         navigateToTab(WeeklyCollectRoutes.AGENDA)
                     },
                     onNavigateToCustomers = {
@@ -266,7 +272,8 @@ fun WeeklyCollectApp(
                     onOpenMonthlyReport = {
                         requestedMoreSection = MoreSection.MONTHLY_REPORT
                         navigateToTab(WeeklyCollectRoutes.MORE)
-                    }
+                    },
+                    onPlanFinance = { showPlanCustomerPicker = true }
                 )
             }
 
@@ -275,6 +282,7 @@ fun WeeklyCollectApp(
                     uiState = uiState,
                     onSelectDay = viewModel::selectAgendaDay,
                     onSelectStatusFilter = viewModel::selectAgendaStatusFilter,
+                    onShiftWeek = viewModel::shiftAgendaWeek,
                     onCollectPayment = { acct ->
                         preselectedPaymentAccount = acct
                         showCollectPaymentSheet = true
@@ -380,8 +388,12 @@ fun WeeklyCollectApp(
             existingCustomer = editingCustomer,
             defaultWeeks = uiState.agentProfile.defaultWeeks,
             defaultMethod = PaymentMethod.fromLabel(uiState.agentProfile.defaultPaymentMethod),
-            onDismiss = { showCustomerSheet = false },
-            onSave = { first, last, phone, aadhaar, place, initialPrincipal, initialLabel, initialDay, initialWeeks, initialActiveDate, autoCreate, includeCurrentWeek, autoMethod ->
+            initialGivenEpochDay = planGivenEpochDay,
+            onDismiss = {
+                showCustomerSheet = false
+                planGivenEpochDay = null
+            },
+            onSave = { first, last, phone, aadhaar, place, initialPrincipal, initialLabel, initialDay, initialWeeks, initialActiveDate, weeksPaid, autoMethod ->
                 viewModel.saveCustomer(
                     existingCustomer = editingCustomer,
                     firstName = first,
@@ -394,11 +406,11 @@ fun WeeklyCollectApp(
                     initialCollectionDay = initialDay,
                     initialTotalWeeks = initialWeeks,
                     initialActiveDateEpochDay = initialActiveDate,
-                    autoCreateWeeklyPayments = autoCreate,
-                    includeCurrentWeekPayment = includeCurrentWeek,
+                    weeksAlreadyPaid = weeksPaid,
                     autoPaymentMethod = autoMethod
                 )
                 showCustomerSheet = false
+                planGivenEpochDay = null
             }
         )
     }
@@ -410,8 +422,12 @@ fun WeeklyCollectApp(
             existingAccount = editingAccount,
             defaultWeeks = uiState.agentProfile.defaultWeeks,
             defaultMethod = PaymentMethod.fromLabel(uiState.agentProfile.defaultPaymentMethod),
-            onDismiss = { accountSheetCustomer = null },
-            onSave = { label, principal, day, totalWeeks, activeDateEpochDay, isActive, autoCreate, includeCurrentWeek, autoMethod ->
+            initialGivenEpochDay = planGivenEpochDay,
+            onDismiss = {
+                accountSheetCustomer = null
+                planGivenEpochDay = null
+            },
+            onSave = { label, principal, day, totalWeeks, activeDateEpochDay, isActive, weeksPaid, autoMethod ->
                 viewModel.saveFinanceAccount(
                     existingAccount = editingAccount,
                     customerId = targetCustomer.id,
@@ -421,12 +437,31 @@ fun WeeklyCollectApp(
                     totalWeeks = totalWeeks,
                     activeDateEpochDay = activeDateEpochDay,
                     isActive = isActive,
-                    autoCreateWeeklyPayments = autoCreate,
-                    includeCurrentWeekPayment = includeCurrentWeek,
+                    weeksAlreadyPaid = weeksPaid,
                     autoPaymentMethod = autoMethod
                 )
                 accountSheetCustomer = null
+                planGivenEpochDay = null
             }
+        )
+    }
+
+    if (showPlanCustomerPicker) {
+        PlanFinanceCustomerPicker(
+            customers = uiState.customers.map { it.customer },
+            onPick = { customer ->
+                showPlanCustomerPicker = false
+                planGivenEpochDay = DateHelper.todayEpochDay() + 7L
+                editingAccount = null
+                accountSheetCustomer = customer
+            },
+            onNewCustomer = {
+                showPlanCustomerPicker = false
+                planGivenEpochDay = DateHelper.todayEpochDay() + 7L
+                editingCustomer = null
+                showCustomerSheet = true
+            },
+            onDismiss = { showPlanCustomerPicker = false }
         )
     }
 

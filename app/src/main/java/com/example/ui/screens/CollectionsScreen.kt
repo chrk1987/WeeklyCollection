@@ -897,6 +897,15 @@ private fun PaymentHistoryCard(
                     )
                     MethodBadge(methodLabel = item.payment.method)
                 }
+                if (item.clearedWeeksLabel.isNotBlank()) {
+                    Text(
+                        text = "For: ${item.clearedWeeksLabel}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = DualBlueText,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 if (item.payment.notes.isNotBlank()) {
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
