@@ -87,7 +87,7 @@ class ExampleRobolectricTest {
                 placeArea = "Market"
             )
         )
-        val activeDate = DateHelper.todayEpochDay() - 21L // 3 weeks ago -> Week 4 now
+        val activeDate = DateHelper.todayEpochDay() - 28L // given 4 weeks ago -> first due 3 weeks ago, 3 due before this week
         val acctId = repository.saveAccount(
             FinanceAccountEntity(
                 customerId = custId,
@@ -408,7 +408,7 @@ class ExampleRobolectricTest {
                 weeklyAmount = 600L,
                 collectionDayNumber = CollectionDay.MONDAY.dayNumber,
                 totalWeeks = 20,
-                startDateEpochDay = june2,
+                startDateEpochDay = june2 - 7L, // given a week before first collection
                 isActive = true
             ),
             // Wed active from June 4 (4 Wednesdays in June -> 4,800 expected in June)
@@ -421,7 +421,7 @@ class ExampleRobolectricTest {
                 weeklyAmount = 1_200L,
                 collectionDayNumber = CollectionDay.WEDNESDAY.dayNumber,
                 totalWeeks = 20,
-                startDateEpochDay = june4,
+                startDateEpochDay = june4 - 7L, // given a week before first collection
                 isActive = true
             ),
             // Wed active from June 18 (2 Wednesdays in June: June 18 & 25 -> 1,200 expected in June)
@@ -434,7 +434,7 @@ class ExampleRobolectricTest {
                 weeklyAmount = 600L,
                 collectionDayNumber = CollectionDay.WEDNESDAY.dayNumber,
                 totalWeeks = 20,
-                startDateEpochDay = june18,
+                startDateEpochDay = june18 - 7L, // given a week before first collection
                 isActive = true
             ),
             // Paused account must NOT count toward active finance, expected, or pending
@@ -447,7 +447,7 @@ class ExampleRobolectricTest {
                 weeklyAmount = 1_800L,
                 collectionDayNumber = CollectionDay.FRIDAY.dayNumber,
                 totalWeeks = 20,
-                startDateEpochDay = june6,
+                startDateEpochDay = june6 - 7L, // given a week before first collection
                 isActive = false
             )
         )
@@ -571,7 +571,7 @@ class ExampleRobolectricTest {
         val accounts = listOf(
             acct(1L, CollectionDay.MONDAY, mon16 - 14L),          // Monday already passed unpaid
             acct(2L, CollectionDay.FRIDAY, mon16 - 17L),          // has arrears, but Friday is later this week
-            acct(3L, CollectionDay.WEDNESDAY, wed18),             // given today, due today
+            acct(3L, CollectionDay.WEDNESDAY, wed18 - 7L),       // given last Wed, Wk 1 due today
             acct(4L, CollectionDay.MONDAY, mon16 + 7L, 50_000L)   // planned for next Monday
         )
 
@@ -606,7 +606,7 @@ class ExampleRobolectricTest {
             id = 1L, customerId = 1L, accountCode = "WC-1", label = "L",
             principalAmount = 10_000L, weeklyAmount = 600L,
             collectionDayNumber = CollectionDay.WEDNESDAY.dayNumber,
-            totalWeeks = 20, startDateEpochDay = wed4
+            totalWeeks = 20, startDateEpochDay = wed4 - 7L // given Wed 28 May -> Wk 1 due Wed 4 Jun
         )
         fun pay(id: Long, day: Long) = PaymentEntity(id = id, accountId = 1L, customerId = 1L, amount = 600L, paymentDateEpochDay = day, method = "Cash")
 
@@ -639,7 +639,7 @@ class ExampleRobolectricTest {
             id = 1L, customerId = 1L, accountCode = "WC-1", label = "Shop",
             principalAmount = 10_000L, weeklyAmount = 600L,
             collectionDayNumber = CollectionDay.WEDNESDAY.dayNumber,
-            totalWeeks = 20, startDateEpochDay = wed4
+            totalWeeks = 20, startDateEpochDay = wed4 - 7L // given Wed 28 May -> Wk 1 due Wed 4 Jun
         )
         // Paid Wk1, Wk2 on time; missed Wed 18; paid ₹1,200 on Tue 24 for 18th + 25th
         val payments = listOf(
@@ -693,7 +693,7 @@ class ExampleRobolectricTest {
             id = 1L, customerId = 1L, accountCode = "WC-1", label = "L",
             principalAmount = 10_000L, weeklyAmount = 600L,
             collectionDayNumber = CollectionDay.WEDNESDAY.dayNumber,
-            totalWeeks = 20, startDateEpochDay = wed4
+            totalWeeks = 20, startDateEpochDay = wed4 - 7L // given Wed 28 May -> Wk 1 due Wed 4 Jun
         )
         val payments = listOf(
             PaymentEntity(id = 1L, accountId = 1L, customerId = 1L, amount = 600L, paymentDateEpochDay = wed4, method = "Cash"),
@@ -723,5 +723,16 @@ class ExampleRobolectricTest {
             DashboardCalculator.calculate(listOf(customer), listOf(account), payments, referenceTodayEpochDay = tue24, agendaWeekOffset = -4)
                 .agendaWeekItems.isEmpty()
         )
+    }
+
+    @Test
+    fun firstInstalment_isNextCollectionDayAfterGivenDate_neverTheGivenDay() {
+        val wed4 = java.time.LocalDate.of(2025, 6, 4).toEpochDay()
+        val wed = CollectionDay.WEDNESDAY.dayNumber
+        assertEquals(wed4 + 7L, DateHelper.firstDueEpochDay(wed4, wed))       // given Wed -> next Wed
+        assertEquals(wed4 + 7L, DateHelper.firstDueEpochDay(wed4 + 1L, wed))  // given Thu -> next Wed
+        assertEquals(wed4, DateHelper.firstDueEpochDay(wed4 - 1L, wed))       // given Tue -> next day (Wed)
+        assertEquals(0, DateHelper.dueWeeksThrough(wed4, wed, 20, wed4))      // nothing due on given day
+        assertEquals(wed4 + 7L + 19 * 7L, DateHelper.lastDueEpochDay(wed4, wed, 20))
     }
 }

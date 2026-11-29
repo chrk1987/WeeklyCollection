@@ -888,8 +888,11 @@ fun CustomerDetailScreen(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         val currentWeekNum = agenda?.currentWeekNumber
-                            ?: DateHelper.currentWeekNumberFromActiveDate(account.startDateEpochDay, totalWeeks = account.totalWeeks)
-                        val completedPastWeeks = DateHelper.completedWeeksBeforeCurrentWeek(account.startDateEpochDay)
+                            ?: DateHelper.instalmentWeekNumber(account.startDateEpochDay, account.collectionDayNumber, account.totalWeeks)
+                        val completedPastWeeks = DateHelper.dueWeeksThrough(
+                            account.startDateEpochDay, account.collectionDayNumber, account.totalWeeks,
+                            DateHelper.currentWeekStartEpochDay() - 1L
+                        )
                         Text(
                             text = "Active ${DateHelper.formatFullDate(account.startDateEpochDay)} • Wk $currentWeekNum/${account.totalWeeks}",
                             style = MaterialTheme.typography.labelSmall,

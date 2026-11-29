@@ -46,7 +46,7 @@ The app has one Activity and one ViewModel, with layers under `com.example`:
   - `FinanceModels.kt` holds the enums (`CollectionDay` with 1 = Mon … 7 = Sun, `PaymentStatus`, `PaymentMethod`) and `FinanceCalculator`. Its core rule is **₹600 weekly per ₹10,000 principal**. It also handles INR lakh-style formatting and Aadhaar/phone formatting and masking.
   - `DateHelper`: all dates are stored as **epoch days (`Long`)** and money as **whole rupees (`Long`)**.
   - **Collection model:** an account's `collectionDayNumber` is fixed, because each village is visited on one day.
-    - Week N is due on `firstDue + 7*(N-1)`, where `DateHelper.firstDueEpochDay` is the first collection weekday on or after the given date (`startDateEpochDay`). Changing the given date never changes the collection day.
+    - Week N is due on `firstDue + 7*(N-1)`, where `DateHelper.firstDueEpochDay` is the first collection weekday strictly after the given date (nothing is collected on the given day) (`startDateEpochDay`). Changing the given date never changes the collection day.
     - Payments are applied **oldest unpaid week first, regardless of payment date**. A late payment clears the old week, and an extra amount pays future weeks in advance.
     - `InstalmentSchedule.build` produces the per-week schedule (state, which payment cleared which week, late/advance). Agenda status, Customer Detail weeks, the receipt "For week" line and all exports use it.
     - Cash-collection totals (today, week, month) still use the **payment date**.

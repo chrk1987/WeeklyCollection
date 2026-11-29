@@ -170,13 +170,27 @@ object DateHelper {
         epochDay - (collectionDayForEpochDay(epochDay).dayNumber - 1)
 
     /**
-     * First collection date of an account: the first [collectionDayNumber] weekday on or after
-     * the date the finance was given. Week N is due on firstDue + 7 * (N - 1).
+     * First collection date of an account: the first [collectionDayNumber] weekday strictly
+     * AFTER the date the finance was given (no instalment is collected on the given day).
+     * Week N is due on firstDue + 7 * (N - 1).
      */
     fun firstDueEpochDay(givenEpochDay: Long, collectionDayNumber: Int): Long {
         val givenDay = collectionDayForEpochDay(givenEpochDay).dayNumber
-        return givenEpochDay + ((collectionDayNumber - givenDay + 7) % 7)
+        return givenEpochDay + ((collectionDayNumber - givenDay + 6) % 7) + 1
     }
+
+    /** Due date of the final instalment. */
+    fun lastDueEpochDay(givenEpochDay: Long, collectionDayNumber: Int, totalWeeks: Int): Long =
+        firstDueEpochDay(givenEpochDay, collectionDayNumber) + (totalWeeks - 1).coerceAtLeast(0) * 7L
+
+    /** Instalment week the account is on as of [referenceEpochDay] (1 until the first due date). */
+    fun instalmentWeekNumber(
+        givenEpochDay: Long,
+        collectionDayNumber: Int,
+        totalWeeks: Int,
+        referenceEpochDay: Long = todayEpochDay()
+    ): Int = dueWeeksThrough(givenEpochDay, collectionDayNumber, totalWeeks, referenceEpochDay)
+        .coerceIn(1, totalWeeks.coerceAtLeast(1))
 
     /** Number of weekly instalments whose due date is on or before [throughEpochDay]. */
     fun dueWeeksThrough(

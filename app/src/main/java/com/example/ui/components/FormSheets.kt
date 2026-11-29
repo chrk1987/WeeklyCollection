@@ -441,10 +441,8 @@ fun CustomerFormSheet(
                             )
 
                             val todayEpoch = DateHelper.todayEpochDay()
-                            val calculatedWeek = DateHelper.currentWeekNumberFromActiveDate(
-                                activeEpochDay = activeDateEpochDay,
-                                referenceEpochDay = todayEpoch,
-                                totalWeeks = defaultWeeks
+                            val calculatedWeek = DateHelper.instalmentWeekNumber(
+                                activeDateEpochDay, selectedDay.dayNumber, defaultWeeks, todayEpoch
                             )
 
                             Text(
@@ -679,10 +677,8 @@ fun FinanceAccountFormSheet(
     val principal = principalText.toLongOrNull() ?: 0L
     val calculatedWeekly = FinanceCalculator.calculateWeeklyPayment(principal)
     val todayEpoch = DateHelper.todayEpochDay()
-    val calculatedWeek = DateHelper.currentWeekNumberFromActiveDate(
-        activeEpochDay = activeDateEpochDay,
-        referenceEpochDay = todayEpoch,
-        totalWeeks = totalWeeks
+    val calculatedWeek = DateHelper.instalmentWeekNumber(
+        activeDateEpochDay, selectedDay.dayNumber, totalWeeks, todayEpoch
     )
 
     if (showActiveDatePicker) {

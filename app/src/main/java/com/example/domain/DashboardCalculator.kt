@@ -262,10 +262,9 @@ object DashboardCalculator {
         val weeksPaid = if (account.weeklyAmount > 0) {
             (totalPaidOverall / account.weeklyAmount).toInt().coerceAtMost(account.totalWeeks)
         } else 0
-        val currentWeekNumber = DateHelper.currentWeekNumberFromActiveDate(
-            activeEpochDay = account.startDateEpochDay,
-            referenceEpochDay = maxOf(referenceTodayEpochDay, dueEpochDay),
-            totalWeeks = account.totalWeeks
+        val currentWeekNumber = DateHelper.instalmentWeekNumber(
+            account.startDateEpochDay, account.collectionDayNumber, account.totalWeeks,
+            maxOf(referenceTodayEpochDay, dueEpochDay)
         )
 
         AgendaAccountItem(
@@ -380,8 +379,9 @@ object DashboardCalculator {
         windowEnd: Long
     ): Boolean {
         if (!account.isActive) return false
-        val activeEnd = account.startDateEpochDay + (account.totalWeeks.coerceAtLeast(1) * 7L) - 1L
-        return account.startDateEpochDay <= windowEnd && activeEnd >= windowStart
+        val firstDue = DateHelper.firstDueEpochDay(account.startDateEpochDay, account.collectionDayNumber)
+        val lastDue = DateHelper.lastDueEpochDay(account.startDateEpochDay, account.collectionDayNumber, account.totalWeeks)
+        return firstDue <= windowEnd && lastDue >= windowStart
     }
 
     private fun countScheduledOccurrencesInRange(
@@ -390,19 +390,10 @@ object DashboardCalculator {
         rangeEnd: Long
     ): Long {
         if (!account.isActive || account.totalWeeks <= 0) return 0L
-        val activeEnd = account.startDateEpochDay + (account.totalWeeks * 7L) - 1L
-        val overlapStart = maxOf(rangeStart, account.startDateEpochDay)
-        val overlapEnd = minOf(rangeEnd, activeEnd)
-        if (overlapStart > overlapEnd) return 0L
-
-        var count = 0L
-        var day = overlapStart
-        while (day <= overlapEnd) {
-            if (DateHelper.collectionDayForEpochDay(day).dayNumber == account.collectionDayNumber) {
-                count++
-            }
-            day++
-        }
-        return count
+        // Instalment due dates (first due is the collection day after the given date)
+        val firstDue = DateHelper.firstDueEpochDay(account.startDateEpochDay, account.collectionDayNumber)
+        return (0 until account.totalWeeks).count { i ->
+            (firstDue + i * 7L) in rangeStart..rangeEnd
+        }.toLong()
     }
 }
