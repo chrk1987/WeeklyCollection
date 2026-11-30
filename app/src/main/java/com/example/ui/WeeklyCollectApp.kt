@@ -174,7 +174,8 @@ fun WeeklyCollectApp(
             showRestoreChoices = viewModel::showDriveRestoreChoices,
             chooseRestore = viewModel::chooseDriveRestore,
             dismissRestoreChoices = viewModel::dismissDriveRestoreChoices,
-            dismissRescueNotice = viewModel::dismissRescueNotice
+            dismissRescueNotice = viewModel::dismissRescueNotice,
+            exitDemo = viewModel::exitDemo
         )
     }
 

@@ -6,6 +6,12 @@ import com.example.domain.FinanceCalculator
 
 object SampleDataSeeder {
 
+    /** Phone numbers of the demo customers; recognises demo data on phones seeded before demo mode existed. */
+    val DEMO_PHONE_NUMBERS = setOf(
+        "9845011223", "9820134567", "9901245678", "9741156789", "9611267890",
+        "9880378901", "9986489012", "9739590123", "9632601234", "9535712345"
+    )
+
     suspend fun seedIfEmpty(dao: WeeklyCollectDao) {
         if (dao.getAllCustomersOnce().isNotEmpty()) return
         resetToSampleData(dao)

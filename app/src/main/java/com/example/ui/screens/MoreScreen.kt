@@ -1540,7 +1540,8 @@ private fun BackupSubView(
                 }
             }
 
-            item {
+            // Demo data is never mixed with a Google account: only offered when signed out
+            if (!uiState.cloudBackup.settings.isSignedIn) item {
                 OutlinedButton(
                     onClick = { showResetDialog = true },
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),

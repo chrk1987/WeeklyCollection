@@ -41,6 +41,7 @@ The app has one Activity and one ViewModel, with layers under `com.example`:
     - `totalWeeks` is the **number of instalments**.
     - The period is set by `frequency`, which is `"WEEKLY"` or `"MONTHLY"` (see `paymentFrequency`).
   - **First launch** (`repository.isFirstLaunch()`: no `KEY_INITIAL_SEED_DONE` flag and no customers) shows `WelcomeScreen` instead of the app (`WeeklyCollectViewModel.launchState`). It offers Restore from Google Drive, Start fresh (`startEmpty`) or Explore with demo data (`SampleDataSeeder`). Each choice, and a successful restore, sets the flag, so deleting everything later never reseeds and never shows the welcome screen again.
+  - **Demo mode** (`repository.isDemoMode()`, the `demo_mode` pref): set by demo data, cleared by Start fresh, restore and wipes. Demo data is never backed up (`DemoDataNotBackedUpException`, and the worker skips it), and Google sign-in is replaced by **Exit demo** (`exitDemo`: wipe, then the welcome screen). Signing in on the welcome screen with an account that has no backup starts a new user.
   - Compose UI tests start as a fresh install and tap `welcome_demo_data_button` (`waitForSeededApp`). Their reset also clears the static `AndroidViewModelFactory._instance`; otherwise every test's ViewModel keeps the first test's Application and its prefs.
 - **`data/repository/WeeklyCollectRepository`**: the only write path. It enforces business rules on save:
   - It stores the instalment chosen in the form's loan plan. It only falls back to ₹600 per ₹10,000 when the instalment is 0.

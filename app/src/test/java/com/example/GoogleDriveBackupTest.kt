@@ -404,6 +404,46 @@ class GoogleDriveBackupTest {
     }
 
     @Test
+    fun demoDataIsNeverBackedUpAndDemoModeEndsWithRealUse() = runTest {
+        val phoneA = Phone("a")
+        phoneA.repo.resetToSampleData()
+        assertTrue(phoneA.repo.isDemoMode())
+        try {
+            phoneA.manager.backupNow()
+            fail("demo data must not be uploaded")
+        } catch (e: com.example.data.backup.DemoDataNotBackedUpException) {
+            // expected
+        }
+        assertNull("nothing reached Drive", client().latestBackup())
+
+        // Leaving a demo that was signed in: account forgotten, nothing uploaded
+        phoneA.manager.forgetAccountWithoutBackup()
+        assertFalse(phoneA.prefs.read().isSignedIn)
+        assertEquals(listOf("agent@example.com"), phoneA.revokedEmails)
+        phoneA.repo.wipeLocalData(showWelcome = true)
+        assertFalse(phoneA.repo.isDemoMode())
+        assertTrue(phoneA.repo.isFirstLaunch())
+
+        phoneA.repo.startEmpty()
+        assertFalse("start fresh is real use", phoneA.repo.isDemoMode())
+        phoneA.db.close()
+    }
+
+    @Test
+    fun demoDataSeededByOlderVersionIsRecognised() = runTest {
+        val phoneA = Phone("a")
+        com.example.data.local.SampleDataSeeder.resetToSampleData(phoneA.db.weeklyCollectDao()) // no demo flag
+        assertTrue(phoneA.repo.isDemoMode())
+
+        val phoneB = Phone("b")
+        context.getSharedPreferences("weekly_collect_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        phoneB.repo.saveCustomer(lakshmi)
+        assertFalse("a real customer is not demo data", phoneB.repo.isDemoMode())
+        phoneA.db.close()
+        phoneB.db.close()
+    }
+
+    @Test
     fun backupFromNewerAppVersionIsRefused() = runTest {
         val db = Room.inMemoryDatabaseBuilder(context, WeeklyCollectDatabase::class.java)
             .allowMainThreadQueries().build()

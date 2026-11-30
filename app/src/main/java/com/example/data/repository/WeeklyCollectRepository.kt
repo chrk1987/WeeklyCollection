@@ -38,8 +38,9 @@ class WeeklyCollectRepository(
     suspend fun initializeSampleDataIfNeeded() {
         val alreadySeeded = prefs.getBoolean(KEY_INITIAL_SEED_DONE, false)
         if (!alreadySeeded) {
+            val wasEmpty = dao.getAllCustomersOnce().isEmpty()
             SampleDataSeeder.seedIfEmpty(dao)
-            prefs.edit().putBoolean(KEY_INITIAL_SEED_DONE, true).apply()
+            prefs.edit().putBoolean(KEY_INITIAL_SEED_DONE, true).putBoolean(KEY_DEMO_MODE, wasEmpty).apply()
         } else if (dao.getAgentProfileOnce() == null) {
             dao.upsertAgentProfile(AgentProfileEntity())
         }
@@ -61,12 +62,25 @@ class WeeklyCollectRepository(
     /** First launch: start with no customers (the agent's real book). */
     suspend fun startEmpty() {
         if (dao.getAgentProfileOnce() == null) dao.upsertAgentProfile(AgentProfileEntity())
-        prefs.edit().putBoolean(KEY_INITIAL_SEED_DONE, true).apply()
+        prefs.edit().putBoolean(KEY_INITIAL_SEED_DONE, true).putBoolean(KEY_DEMO_MODE, false).apply()
     }
 
     suspend fun resetToSampleData() {
         SampleDataSeeder.resetToSampleData(dao)
-        prefs.edit().putBoolean(KEY_INITIAL_SEED_DONE, true).apply()
+        prefs.edit().putBoolean(KEY_INITIAL_SEED_DONE, true).putBoolean(KEY_DEMO_MODE, true).apply()
+    }
+
+    /**
+     * Exploring demo data: Google sign-in and Drive backup are off (demo data must never become an
+     * account's backup); the agent exits the demo to start for real. Phones that chose demo data
+     * before this flag existed are recognised once by the demo customers' phone numbers.
+     */
+    suspend fun isDemoMode(): Boolean {
+        if (prefs.contains(KEY_DEMO_MODE)) return prefs.getBoolean(KEY_DEMO_MODE, false)
+        val customers = dao.getAllCustomersOnce()
+        val demo = customers.isNotEmpty() && customers.all { it.phoneNumber in SampleDataSeeder.DEMO_PHONE_NUMBERS }
+        prefs.edit().putBoolean(KEY_DEMO_MODE, demo).apply()
+        return demo
     }
 
     suspend fun saveCustomer(customer: CustomerEntity): Long {
@@ -280,7 +294,9 @@ class WeeklyCollectRepository(
     suspend fun wipeLocalData(showWelcome: Boolean) {
         dao.replaceAllData(emptyList(), emptyList(), emptyList(), AgentProfileEntity())
         File(appContext.filesDir, SNAPSHOT_FILE_NAME).delete()
-        if (showWelcome) prefs.edit().remove(KEY_INITIAL_SEED_DONE).commit()
+        prefs.edit().putBoolean(KEY_DEMO_MODE, false).apply {
+            if (showWelcome) remove(KEY_INITIAL_SEED_DONE)
+        }.commit()
     }
 
     private suspend fun buildBackupRoot(): JSONObject {
@@ -498,7 +514,7 @@ class WeeklyCollectRepository(
             payments = lists.third,
             profile = restoredProfile
         )
-        prefs.edit().putBoolean(KEY_INITIAL_SEED_DONE, true).apply()
+        prefs.edit().putBoolean(KEY_INITIAL_SEED_DONE, true).putBoolean(KEY_DEMO_MODE, false).apply()
         return true
     }
 
@@ -506,6 +522,7 @@ class WeeklyCollectRepository(
         /** Bump when the backup JSON changes incompatibly; newer backups are refused on restore. */
         const val BACKUP_FORMAT_VERSION = 1
         private const val KEY_INITIAL_SEED_DONE = "initial_seed_done"
+        private const val KEY_DEMO_MODE = "demo_mode"
         private const val SNAPSHOT_FILE_NAME = "weeklycollect_backup_snapshot.json"
     }
 }

@@ -18,6 +18,9 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
+/** Demo data is never uploaded, so it can never replace an account's real backup. */
+class DemoDataNotBackedUpException : IllegalStateException("Demo data is not backed up to Google Drive")
+
 /** Sign-out stopped before anything was deleted: the final backup could not be saved. */
 class SignOutBackupException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
@@ -62,6 +65,7 @@ class CloudBackupManager(
         if (settings.isLoggedOutByOtherDevice) {
             throw DeviceLoggedOutException(DeviceLock("", settings.loggedOutBy.orEmpty(), settings.loggedOutAtMillis))
         }
+        if (repository.isDemoMode()) throw DemoDataNotBackedUpException()
         val myId = prefs.deviceId
         val lock = withDrive { it.readDeviceLock() }
         if (lock != null && lock.deviceId != myId) {
@@ -205,6 +209,27 @@ class CloudBackupManager(
         }
         // So the next "Sign in with Google" shows the account picker (switch to another account)
         settings.accountEmail?.let { email -> runCatching { revokeAccess(email) } }
+        prefs.clearForSignOut()
+    }
+
+    /**
+     * Leaves the Google account without uploading anything (exiting demo data, which must not be
+     * backed up): stops all backups, frees the account if this phone held it, withdraws Drive access
+     * and forgets the account. Backups already on Drive are untouched.
+     */
+    suspend fun forgetAccountWithoutBackup() = BACKUP_LOCK.withLock {
+        val email = prefs.read().accountEmail
+        runCatching {
+            WorkManager.getInstance(appContext).apply {
+                cancelUniqueWork(WORK_NAME)
+                cancelUniqueWork(SOON_WORK_NAME)
+                cancelUniqueWork(RESCUE_WORK_NAME)
+            }
+        }
+        if (email != null) {
+            runCatching { withDrive { it.releaseDeviceLock(prefs.deviceId) } }
+            runCatching { revokeAccess(email) }
+        }
         prefs.clearForSignOut()
     }
 

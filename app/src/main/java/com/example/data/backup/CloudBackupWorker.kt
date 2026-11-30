@@ -18,11 +18,8 @@ class CloudBackupWorker(
         val prefs = CloudBackupPrefs(applicationContext)
         val settings = prefs.read()
         val dao = WeeklyCollectDatabase.getInstance(applicationContext).weeklyCollectDao()
-        val manager = CloudBackupManager(
-            applicationContext,
-            WeeklyCollectRepository(dao, applicationContext),
-            prefs
-        )
+        val repository = WeeklyCollectRepository(dao, applicationContext)
+        val manager = CloudBackupManager(applicationContext, repository, prefs)
 
         // Logged out with changes not yet on Drive: upload them as a rescue copy, then wipe
         if (settings.isLoggedOutByOtherDevice) {
@@ -36,8 +33,9 @@ class CloudBackupWorker(
             }
         }
 
-        // Runs for both the schedule and "back up after a change"; Off turns both off
-        if (!settings.isSignedIn || settings.frequency == BackupFrequency.OFF) {
+        // Runs for both the schedule and "back up after a change"; Off turns both off.
+        // Demo data is never backed up.
+        if (!settings.isSignedIn || settings.frequency == BackupFrequency.OFF || repository.isDemoMode()) {
             return Result.success()
         }
 

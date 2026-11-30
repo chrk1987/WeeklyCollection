@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -81,7 +82,9 @@ data class DriveBackupActions(
     val showRestoreChoices: () -> Unit = {},
     val chooseRestore: (RemoteBackupFile) -> Unit = {},
     val dismissRestoreChoices: () -> Unit = {},
-    val dismissRescueNotice: () -> Unit = {}
+    val dismissRescueNotice: () -> Unit = {},
+    /** Demo data: delete it and go back to the welcome screen. */
+    val exitDemo: () -> Unit = {}
 )
 
 /** WhatsApp-style "Google Drive backup" card: sign in, schedule, back up now and restore. */
@@ -141,7 +144,9 @@ fun DriveBackupCard(
         )
         Spacer(modifier = Modifier.height(10.dp))
 
-        if (!settings.isSignedIn) {
+        if (state.isDemoMode) {
+            DemoModeNotice(actions = actions, busy = busy)
+        } else if (!settings.isSignedIn) {
             Text(
                 text = "Sign in with Google to back up all customers, loans and payments to your Google Drive. " +
                     "Reinstall or switch phones and restore everything by signing in with the same account. " +
@@ -400,6 +405,13 @@ fun GoogleAccountCard(
         )
     }
 
+    if (state.isDemoMode) {
+        FintechCard(contentPadding = 14.dp, modifier = modifier.fillMaxWidth().testTag("google_account_card")) {
+            DemoModeNotice(actions = actions, busy = busy)
+        }
+        return
+    }
+
     FintechCard(contentPadding = 14.dp, modifier = modifier.fillMaxWidth().testTag("google_account_card")) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Rounded.AccountCircle, null, tint = DualBlueText, modifier = Modifier.size(32.dp))
@@ -459,6 +471,67 @@ fun GoogleAccountCard(
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = DualBlue)
             Spacer(modifier = Modifier.height(4.dp))
             Text(message, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        }
+    }
+}
+
+/**
+ * Demo data in use: no Google sign-in or backup (demo data must never become an account's backup).
+ * "Exit demo" deletes the demo data and returns to the welcome screen.
+ */
+@Composable
+private fun DemoModeNotice(actions: DriveBackupActions, busy: Boolean) {
+    var showConfirm by remember { mutableStateOf(false) }
+    if (showConfirm) {
+        AlertDialog(
+            onDismissRequest = { showConfirm = false },
+            containerColor = DarkSurface,
+            title = { Text("Exit demo?", color = TextPrimary) },
+            text = {
+                Text(
+                    "All demo customers, loans and payments are deleted from this phone. Then you can restore " +
+                        "your data from Google Drive, sign in with Google as a new user, or start fresh.",
+                    color = TextSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showConfirm = false
+                        actions.exitDemo()
+                    },
+                    modifier = Modifier.testTag("confirm_exit_demo_button")
+                ) { Text("Exit demo", color = StatusOverdueText, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirm = false }) { Text("Cancel", color = TextMuted) }
+            }
+        )
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.testTag("demo_mode_notice")) {
+        Icon(Icons.Rounded.Science, null, tint = DualBlueText, modifier = Modifier.size(32.dp))
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text("Demo mode", style = MaterialTheme.typography.bodyMedium, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+            Text(
+                "You are exploring sample data. It is not backed up. Exit the demo to use your own " +
+                    "customers with Google Drive backup.",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        OutlinedButton(
+            onClick = { showConfirm = true },
+            enabled = !busy,
+            border = BorderStroke(1.dp, StatusOverdueText),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.height(38.dp).testTag("exit_demo_button")
+        ) {
+            Icon(Icons.AutoMirrored.Rounded.Logout, null, Modifier.size(16.dp), tint = StatusOverdueText)
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Exit demo", color = StatusOverdueText, style = MaterialTheme.typography.labelLarge)
         }
     }
 }

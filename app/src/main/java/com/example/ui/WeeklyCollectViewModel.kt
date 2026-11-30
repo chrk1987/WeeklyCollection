@@ -114,7 +114,9 @@ data class CloudBackupUiState(
     /** Data on this phone that is not on Google Drive yet (would be lost if the phone broke). */
     val hasUnsyncedChanges: Boolean = false,
     /** Another phone uploaded changes after this phone took over; the user may want to restore them. */
-    val rescueNotice: RemoteBackupFile? = null
+    val rescueNotice: RemoteBackupFile? = null,
+    /** Exploring demo data: no Google sign-in or backup, only "Exit demo". */
+    val isDemoMode: Boolean = false
 )
 
 data class RestoreChoices(
@@ -171,11 +173,13 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
     private val cloudBackupManager = CloudBackupManager(application, repository)
     private val _cloudOps = MutableStateFlow(CloudOpsState())
     private val _hasUnsyncedChanges = MutableStateFlow(false)
+    private val _isDemoMode = MutableStateFlow(false)
     private val cloudBackupFlow = combine(
         cloudBackupManager.prefs.observe(),
         _cloudOps,
-        _hasUnsyncedChanges
-    ) { settings, ops, unsynced ->
+        _hasUnsyncedChanges,
+        _isDemoMode
+    ) { settings, ops, unsynced, demo ->
         CloudBackupUiState(
             settings = settings,
             busyMessage = ops.busyMessage,
@@ -184,7 +188,8 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
             pendingRestore = ops.pendingRestore,
             restoreChoices = ops.restoreChoices,
             hasUnsyncedChanges = unsynced && settings.isSignedIn,
-            rescueNotice = ops.rescueNotice
+            rescueNotice = ops.rescueNotice,
+            isDemoMode = demo
         )
     }
 
@@ -206,6 +211,7 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
                 repository.isFirstLaunch() -> _launchState.value = LaunchState.WELCOME
                 else -> {
                     repository.initializeSampleDataIfNeeded()
+                    _isDemoMode.value = repository.isDemoMode()
                     _launchState.value = LaunchState.READY
                     checkActiveDevice()
                 }
@@ -217,7 +223,8 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
                 .distinctUntilChanged()
                 .drop(1)
                 .collect {
-                    if (_launchState.value == LaunchState.READY) {
+                    // Demo data is never backed up
+                    if (_launchState.value == LaunchState.READY && !_isDemoMode.value) {
                         runCatching { cloudBackupManager.scheduleBackupSoon() }
                     }
                 }
@@ -294,9 +301,18 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
-            if (withDemoData) repository.initializeSampleDataIfNeeded() else repository.startEmpty()
-            // Signed in on the welcome screen but had no backup: this phone owns the account now
             val prefs = cloudBackupManager.prefs
+            if (withDemoData) {
+                // Demo data never goes to a Google account: leave it first (nothing is uploaded)
+                if (prefs.read().isSignedIn) runCatching { cloudBackupManager.forgetAccountWithoutBackup() }
+                repository.resetToSampleData()
+                _isDemoMode.value = true
+                _launchState.value = LaunchState.READY
+                return@launch
+            }
+            repository.startEmpty()
+            _isDemoMode.value = false
+            // Signed in on the welcome screen but had no backup: this phone owns the account now
             if (prefs.read().isSignedIn) {
                 runCatching { cloudBackupManager.claimThisDevice() }
                 if (!prefs.isFrequencyChosen()) prefs.setFrequency(BackupFrequency.DAILY)
@@ -693,6 +709,10 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
      * or null when access was granted without UI (then sign-in is already being completed).
      */
     suspend fun startDriveSignIn(): IntentSender? {
+        if (_isDemoMode.value && _launchState.value == LaunchState.READY) {
+            _snackbarEvents.emit("Exit the demo first, then sign in with Google")
+            return null
+        }
         val email = cloudBackupManager.prefs.read().accountEmail
         return try {
             when (val outcome = DriveAuthorizer.authorize(getApplication(), email)) {
@@ -791,9 +811,18 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
                     return@runDriveOp offerRestore(remote, restorable.size > 1, isHandoff = true, takeoverFrom = otherDevice)
                 }
                 when (state) {
-                    // Fresh install without a backup: never upload the empty database
-                    LaunchState.WELCOME ->
-                        return@runDriveOp "No backup found for $email. Choose Start fresh, or sign in with another account"
+                    // Fresh install, account without a backup: start as a new user on this account.
+                    // Nothing is uploaded until the first customer is added.
+                    LaunchState.WELCOME -> {
+                        repository.startEmpty()
+                        _isDemoMode.value = false
+                        cloudBackupManager.claimThisDevice()
+                        if (!prefs.isFrequencyChosen()) prefs.setFrequency(BackupFrequency.DAILY)
+                        cloudBackupManager.applySchedule(prefs.read().frequency)
+                        _launchState.value = LaunchState.READY
+                        return@runDriveOp "Signed in as $email$nameNote. No backup yet, so you start as a new user; " +
+                            "your customers will be backed up to Google Drive automatically"
+                    }
                     LaunchState.LOGGED_OUT -> {
                         cloudBackupManager.claimThisDevice()
                         _launchState.value = LaunchState.READY
@@ -946,6 +975,7 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
                 return@runDriveOp "Could not restore the Google Drive backup. Your data was not changed"
             }
             _launchState.value = LaunchState.READY
+            _isDemoMode.value = false
             runCatching { cloudBackupManager.markRescuesSeen() }
             _cloudOps.update { it.copy(rescueNotice = null) }
             _hasLocalSnapshot.value = true
@@ -1013,6 +1043,7 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
             }
             _cloudOps.value = CloudOpsState(busyMessage = _cloudOps.value.busyMessage)
             _hasLocalSnapshot.value = false
+            _isDemoMode.value = false
             _launchState.value = LaunchState.WELCOME
             "Signed out. All data is saved on Google Drive; sign in on any phone to restore it"
         }
@@ -1061,9 +1092,37 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun resetToSampleData() {
+        if (cloudBackupManager.prefs.read().isSignedIn) {
+            notifyMessage("Sign out of Google first. Demo data is never mixed with a Google account")
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             repository.resetToSampleData()
+            _isDemoMode.value = true
             _snackbarEvents.emit("Restored sample prototype data")
+        }
+    }
+
+    /**
+     * Leaves the demo: deletes the demo data and returns to the welcome screen (restore from Google
+     * Drive, sign in as a new user, or start fresh). Nothing is uploaded; if the demo was signed in
+     * to Google (older versions allowed it), that account is left without backing up demo data.
+     */
+    fun exitDemo() {
+        if (_cloudOps.value.busyMessage != null) {
+            notifyMessage("Please wait for the current Google Drive task to finish")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            if (cloudBackupManager.prefs.read().isSignedIn) {
+                runCatching { cloudBackupManager.forgetAccountWithoutBackup() }
+            }
+            repository.wipeLocalData(showWelcome = true)
+            _isDemoMode.value = false
+            _hasLocalSnapshot.value = false
+            _cloudOps.value = CloudOpsState()
+            _launchState.value = LaunchState.WELCOME
+            _snackbarEvents.emit("Demo closed. Restore from Google Drive, sign in as a new user, or start fresh")
         }
     }
 

@@ -20,6 +20,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.backup.CloudBackupPrefs
 import com.example.data.local.WeeklyCollectDatabase
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.ExternalResource
@@ -107,16 +108,37 @@ class WeeklyCollectComposeUiTest {
     }
 
     @Test
-    fun moreScreen_showsGoogleAccountWithSignInAndSignOut() {
+    fun demoMode_offersExitDemoNotSignIn_andExitReturnsToWelcome() {
         waitForSeededApp()
         composeRule.onNodeWithTag("nav_more").performClick()
         composeRule.waitUntil(5_000) {
-            composeRule.onAllNodesWithTag("google_account_card").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("demo_mode_notice").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTrue(composeRule.onAllNodesWithTag("more_sign_in_button").fetchSemanticsNodes().isEmpty())
+
+        composeRule.onNodeWithTag("exit_demo_button").performClick()
+        composeRule.onNodeWithTag("confirm_exit_demo_button").performClick()
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithTag("welcome_screen").fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    @Test
+    fun startFresh_moreScreenShowsSignIn_thenSignOutOnceSignedIn() {
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithTag("welcome_start_fresh_button").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("welcome_start_fresh_button").performScrollTo().performClick()
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithTag("nav_more").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("nav_more").performClick()
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithTag("google_account_email").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("google_account_email").assertTextContains("Not signed in")
         composeRule.onNodeWithTag("more_sign_in_button").assertIsDisplayed()
 
-        // Signed in (e.g. on the welcome screen before choosing demo data): Sign out is right there
         CloudBackupPrefs(ApplicationProvider.getApplicationContext()).setAccount("agent@example.com")
         composeRule.waitUntil(5_000) {
             composeRule.onAllNodesWithTag("more_sign_out_button").fetchSemanticsNodes().isNotEmpty()
