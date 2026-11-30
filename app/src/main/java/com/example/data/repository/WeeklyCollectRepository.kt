@@ -45,6 +45,25 @@ class WeeklyCollectRepository(
         }
     }
 
+    /**
+     * True on a fresh install that has never been set up: no data and the user has not yet chosen
+     * restore / start fresh / demo data. An older install with data (but no flag) is marked done.
+     */
+    suspend fun isFirstLaunch(): Boolean {
+        if (prefs.getBoolean(KEY_INITIAL_SEED_DONE, false)) return false
+        if (dao.getAllCustomersOnce().isNotEmpty()) {
+            prefs.edit().putBoolean(KEY_INITIAL_SEED_DONE, true).apply()
+            return false
+        }
+        return true
+    }
+
+    /** First launch: start with no customers (the agent's real book). */
+    suspend fun startEmpty() {
+        if (dao.getAgentProfileOnce() == null) dao.upsertAgentProfile(AgentProfileEntity())
+        prefs.edit().putBoolean(KEY_INITIAL_SEED_DONE, true).apply()
+    }
+
     suspend fun resetToSampleData() {
         SampleDataSeeder.resetToSampleData(dao)
         prefs.edit().putBoolean(KEY_INITIAL_SEED_DONE, true).apply()
@@ -207,11 +226,64 @@ class WeeklyCollectRepository(
         dao.deletePaymentById(paymentId)
     }
 
+    /**
+     * Uses [name] (the Google account name) as the agent name, but only while the profile still has
+     * the demo placeholder or no name, so a name the agent typed is never overwritten.
+     * Returns true if the name was changed.
+     */
+    suspend fun applyAgentNameIfUnset(name: String?): Boolean {
+        val clean = name?.trim().orEmpty()
+        if (clean.isEmpty()) return false
+        val profile = dao.getAgentProfileOnce() ?: AgentProfileEntity()
+        val current = profile.agentName.trim()
+        if (current.isNotEmpty() && current != AgentProfileEntity.DEFAULT_AGENT_NAME) return false
+        if (current == clean) return false
+        dao.upsertAgentProfile(profile.copy(agentName = clean))
+        return true
+    }
+
     suspend fun updateAgentProfile(profile: AgentProfileEntity) {
         dao.upsertAgentProfile(profile)
     }
 
     suspend fun createBackupJson(): String {
+        val profile = dao.getAgentProfileOnce() ?: AgentProfileEntity()
+        val json = buildBackupRoot().toString(2)
+        dao.upsertAgentProfile(profile.copy(lastBackupMillis = System.currentTimeMillis()))
+        return json
+    }
+
+    /**
+     * Identifies the data in a backup (customers, accounts, payments, profile) but not when it was
+     * taken: equal fingerprints mean nothing changed. Compares the data on this phone with the
+     * last backup on Google Drive.
+     */
+    fun fingerprintOf(backupJson: String): String? = runCatching {
+        val root = JSONObject(backupJson.trim())
+        root.remove("exportedAtMillis")
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(root.toString().toByteArray())
+        digest.joinToString("") { "%02x".format(it) }
+    }.getOrNull()
+
+    /** Fingerprint of the data on this phone now; never writes (unlike [createBackupJson]). */
+    suspend fun currentFingerprint(): String? = fingerprintOf(buildBackupRoot().toString())
+
+    suspend fun hasAnyData(): Boolean =
+        dao.getAllCustomersOnce().isNotEmpty() || dao.getAllAccountsOnce().isNotEmpty() ||
+            dao.getAllPaymentsOnce().isNotEmpty()
+
+    /**
+     * Deletes all customers, accounts, payments, the profile and the local snapshot from this
+     * phone. Only called once the data is safely on Google Drive (sign-out, or a phone that another
+     * phone took over). With [showWelcome] the next start shows the welcome screen again.
+     */
+    suspend fun wipeLocalData(showWelcome: Boolean) {
+        dao.replaceAllData(emptyList(), emptyList(), emptyList(), AgentProfileEntity())
+        File(appContext.filesDir, SNAPSHOT_FILE_NAME).delete()
+        if (showWelcome) prefs.edit().remove(KEY_INITIAL_SEED_DONE).commit()
+    }
+
+    private suspend fun buildBackupRoot(): JSONObject {
         val customers = dao.getAllCustomersOnce()
         val accounts = dao.getAllAccountsOnce()
         val payments = dao.getAllPaymentsOnce()
@@ -219,7 +291,7 @@ class WeeklyCollectRepository(
 
         val root = JSONObject().apply {
             put("app", "WeeklyCollect")
-            put("version", 1)
+            put("version", BACKUP_FORMAT_VERSION)
             put("exportedAtMillis", System.currentTimeMillis())
 
             put("profile", JSONObject().apply {
@@ -282,10 +354,7 @@ class WeeklyCollectRepository(
                 }
             })
         }
-
-        val now = System.currentTimeMillis()
-        dao.upsertAgentProfile(profile.copy(lastBackupMillis = now))
-        return root.toString(2)
+        return root
     }
 
     suspend fun saveLocalSnapshot(): String {
@@ -315,6 +384,7 @@ class WeeklyCollectRepository(
         return runCatching {
             val root = JSONObject(jsonText.trim())
             if (root.optString("app") != "WeeklyCollect") return null
+            if (root.optInt("version", 1) > BACKUP_FORMAT_VERSION) return null
             val customersArr = root.getJSONArray("customers")
             val accountsArr = root.getJSONArray("accounts")
             val paymentsArr = root.getJSONArray("payments")
@@ -331,6 +401,8 @@ class WeeklyCollectRepository(
         val parsed = runCatching {
             val root = JSONObject(jsonText.trim())
             if (root.optString("app") != "WeeklyCollect") return false
+            // Made by a newer app version: fields we don't know about would be silently dropped
+            if (root.optInt("version", 1) > BACKUP_FORMAT_VERSION) return false
 
             val customersArr = root.getJSONArray("customers")
             val customersList = buildList {
@@ -404,10 +476,10 @@ class WeeklyCollectRepository(
             val restoredProfile = root.optJSONObject("profile")?.let { p ->
                 AgentProfileEntity(
                     id = 1,
-                    agentName = p.optString("agentName", "Rajesh Verma"),
+                    agentName = p.optString("agentName", AgentProfileEntity.DEFAULT_AGENT_NAME),
                     agentCode = p.optString("agentCode", "WC-AGT-042"),
                     phoneNumber = p.optString("phoneNumber", "9876501234"),
-                    branchArea = p.optString("branchArea", "Central Market Zone"),
+                    branchArea = p.optString("branchArea", ""),
                     defaultWeeks = p.optInt("defaultWeeks", 20),
                     defaultPaymentMethod = p.optString("defaultPaymentMethod", "Cash"),
                     maskAadhaarInLists = p.optBoolean("maskAadhaarInLists", true),
@@ -431,6 +503,8 @@ class WeeklyCollectRepository(
     }
 
     companion object {
+        /** Bump when the backup JSON changes incompatibly; newer backups are refused on restore. */
+        const val BACKUP_FORMAT_VERSION = 1
         private const val KEY_INITIAL_SEED_DONE = "initial_seed_done"
         private const val SNAPSHOT_FILE_NAME = "weeklycollect_backup_snapshot.json"
     }

@@ -49,6 +49,8 @@ data class AccountSchedule(
 ) {
     val totalRepayable: Long get() = account.weeklyAmount * account.totalWeeks
     val remainingAmount: Long get() = (totalRepayable - totalPaid).coerceAtLeast(0L)
+    /** Every instalment paid: the loan is finished (computed, never stored). */
+    val isCompleted: Boolean get() = totalRepayable > 0L && totalPaid >= totalRepayable
     val weeksFullyPaid: Int get() = weeks.count { it.state == WeekState.PAID }
     val weeksRemaining: Int get() = weeks.size - weeksFullyPaid
     val overdueWeeks: List<InstalmentWeek> get() = weeks.filter { it.state == WeekState.OVERDUE }

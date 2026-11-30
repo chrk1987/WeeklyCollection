@@ -51,6 +51,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,6 +65,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.CustomerEntity
 import com.example.domain.CollectionDay
+import com.example.domain.CustomerSearch
+import com.example.domain.CustomerSearchMode
 import com.example.domain.CustomerWithAccounts
 import com.example.domain.FinanceCalculator
 import com.example.ui.WeeklyCollectUiState
@@ -101,30 +108,10 @@ fun CustomersScreen(
             .sorted()
     }
 
-    val query = uiState.customerSearchQuery.trim().lowercase()
-    val digitQuery = query.filter { it.isDigit() }
-    val filteredCustomers = remember(uiState.customers, query, digitQuery, selectedAreaFilter) {
-        uiState.customers.filter { item ->
-            val c = item.customer
-            val areaMatches = selectedAreaFilter == null ||
-                c.placeArea.equals(selectedAreaFilter, ignoreCase = true)
-            val textMatches = if (query.isBlank()) {
-                true
-            } else {
-                c.firstName.lowercase().contains(query) ||
-                    c.lastName.lowercase().contains(query) ||
-                    c.fullName.lowercase().contains(query) ||
-                    c.customerCode.lowercase().contains(query) ||
-                    c.placeArea.lowercase().contains(query) ||
-                    c.phoneNumber.contains(query) ||
-                    c.aadhaarNumber.contains(query) ||
-                    (digitQuery.isNotEmpty() && (
-                        c.phoneNumber.contains(digitQuery) ||
-                            c.aadhaarNumber.contains(digitQuery)
-                        ))
-            }
-            areaMatches && textMatches
-        }
+    var searchMode by rememberSaveable { mutableStateOf(CustomerSearchMode.ALL) }
+    val query = uiState.customerSearchQuery.trim()
+    val filteredCustomers = remember(uiState.customers, query, searchMode, selectedAreaFilter) {
+        CustomerSearch.filter(uiState.customers, query, searchMode, selectedAreaFilter)
     }
 
     if (pendingDeleteBundle != null) {
@@ -228,7 +215,11 @@ fun CustomersScreen(
                     onValueChange = onSearchQueryChange,
                     placeholder = {
                         Text(
-                            text = "Search name, phone, Aadhaar, area...",
+                            text = if (searchMode == CustomerSearchMode.ID) {
+                                "Type Customer ID, e.g. 201"
+                            } else {
+                                "Search ID, name, phone, Aadhaar, area..."
+                            },
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis
@@ -245,6 +236,15 @@ fun CustomersScreen(
                         }
                     },
                     singleLine = true,
+                    keyboardOptions = if (searchMode == CustomerSearchMode.ID) {
+                        KeyboardOptions(
+                            keyboardType = KeyboardType.Ascii,
+                            capitalization = KeyboardCapitalization.Characters,
+                            imeAction = ImeAction.Search
+                        )
+                    } else {
+                        KeyboardOptions(imeAction = ImeAction.Search)
+                    },
                     shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = DarkSurfaceElevated,
@@ -259,6 +259,36 @@ fun CustomersScreen(
                         .padding(horizontal = 16.dp)
                         .testTag("customer_search_input")
                 )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Search by",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextMuted,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    CustomerSearchMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = searchMode == mode,
+                            onClick = { searchMode = mode },
+                            label = { Text(mode.label, maxLines = 1, softWrap = false) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = DarkSurfaceElevated,
+                                labelColor = TextSecondary,
+                                selectedContainerColor = DualBlueSoft,
+                                selectedLabelColor = DualBlueText
+                            ),
+                            modifier = Modifier.testTag("customer_search_mode_${mode.name.lowercase()}")
+                        )
+                    }
+                }
 
                 if (availableAreas.isNotEmpty()) {
                     Row(
@@ -590,14 +620,19 @@ private fun CustomerListCard(
                                 color = DarkSurface,
                                 border = BorderStroke(1.dp, DarkBorder)
                             ) {
+                                val completed = item.schedules[acct.id]?.isCompleted == true
                                 Text(
-                                    text = if (acct.isActive) {
-                                        "${acct.accountCode} • ${FinanceCalculator.formatInr(acct.principalAmount)} • ${day.shortLabel}"
-                                    } else {
-                                        "${acct.accountCode} • Paused"
+                                    text = when {
+                                        completed -> "${acct.accountCode} • ${FinanceCalculator.formatInr(acct.principalAmount)} • Completed ✓"
+                                        acct.isActive -> "${acct.accountCode} • ${FinanceCalculator.formatInr(acct.principalAmount)} • ${day.shortLabel}"
+                                        else -> "${acct.accountCode} • Paused"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (acct.isActive) TextSecondary else TextMuted,
+                                    color = when {
+                                        completed -> DualEmeraldText
+                                        acct.isActive -> TextSecondary
+                                        else -> TextMuted
+                                    },
                                     fontWeight = FontWeight.Medium,
                                     maxLines = 1,
                                     softWrap = false,

@@ -32,6 +32,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.AddCard
@@ -44,6 +46,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -109,10 +112,12 @@ fun HomeScreen(
     onOpenCustomerDetail: (Long) -> Unit,
     onOpenMonthlyReport: () -> Unit,
     onPlanFinance: () -> Unit = {},
+    /** Opens More → Profile → My Business (money given, to collect and profit). */
+    onOpenMyBusiness: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    // Finance Given is hidden until the agent taps the eye icon
-    var showFinanceGiven by rememberSaveable { mutableStateOf(false) }
+    // Money details live in Profile → My Business; Home shows no amounts beyond the day's collection
+    val money = uiState.dashboard.moneyInMarket
     val todayDay = DateHelper.todayCollectionDay()
     val todayEpoch = DateHelper.todayEpochDay()
     val dashboard = uiState.dashboard
@@ -515,10 +520,12 @@ fun HomeScreen(
                     )
                 }
 
+                // Shortcut to Profile → My Business; no amounts on Home (the phone is shown to customers)
                 FintechCard(
                     modifier = Modifier
                         .weight(1f)
-                        .testTag("kpi_total_finance"),
+                        .testTag("kpi_my_business"),
+                    onClick = onOpenMyBusiness,
                     contentPadding = 14.dp
                 ) {
                     Row(
@@ -533,14 +540,14 @@ fun HomeScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.AccountBalanceWallet,
-                                contentDescription = "Total Finance Given",
+                                imageVector = Icons.AutoMirrored.Rounded.TrendingUp,
+                                contentDescription = "My business",
                                 tint = DualEmeraldText,
                                 modifier = Modifier.size(17.dp)
                             )
                         }
                         Text(
-                            text = "Finance Given",
+                            text = "My Business",
                             style = MaterialTheme.typography.labelMedium,
                             color = TextSecondary,
                             maxLines = 1,
@@ -549,31 +556,23 @@ fun HomeScreen(
                             modifier = Modifier.weight(1f)
                         )
                         Icon(
-                            imageVector = if (showFinanceGiven) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                            contentDescription = if (showFinanceGiven) "Hide finance given" else "Show finance given",
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = null,
                             tint = TextMuted,
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(RoundedCornerShape(50))
-                                .clickable { showFinanceGiven = !showFinanceGiven }
-                                .padding(5.dp)
-                                .testTag("toggle_finance_given_button")
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                     Spacer(modifier = Modifier.height(10.dp))
                     CurrencyText(
-                        text = if (showFinanceGiven) FinanceCalculator.formatInr(dashboard.totalFinanceGiven) else "₹ ••••••",
+                        text = "${money.runningLoans} running",
                         style = MaterialTheme.typography.headlineSmall,
                         color = TextPrimary
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = if (showFinanceGiven) {
-                            instalmentTotalsLabel(dashboard.weeklyInstalmentTotal, dashboard.monthlyInstalmentTotal)
-                        } else "Tap eye to view",
+                        text = "Given, to collect & profit",
                         style = MaterialTheme.typography.bodySmall,
                         color = DualEmeraldText,
-                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis

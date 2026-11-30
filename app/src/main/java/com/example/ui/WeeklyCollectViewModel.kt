@@ -1,6 +1,8 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.Intent
+import android.content.IntentSender
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.AgentProfileEntity
@@ -8,6 +10,18 @@ import com.example.data.local.CustomerEntity
 import com.example.data.local.FinanceAccountEntity
 import com.example.data.local.PaymentEntity
 import com.example.data.local.WeeklyCollectDatabase
+import com.example.data.backup.BackupFrequency
+import com.example.data.backup.CloudBackupManager
+import com.example.data.backup.CloudBackupSettings
+import com.example.data.backup.DeviceLock
+import com.example.data.backup.DeviceLoggedOutException
+import com.example.data.backup.DriveApiException
+import com.example.data.backup.DriveAuthOutcome
+import com.example.data.backup.DriveAuthorizer
+import com.example.data.backup.GoogleDriveClient
+import com.example.data.backup.GoogleSignInRequiredException
+import com.example.data.backup.RemoteBackupFile
+import com.example.data.backup.SignOutBackupException
 import com.example.data.repository.BackupPreview
 import com.example.data.repository.WeeklyCollectRepository
 import com.example.domain.AgendaAccountItem
@@ -25,6 +39,7 @@ import com.example.domain.paymentFrequency
 import com.example.domain.PaymentStatus
 import com.example.domain.PaymentWithContext
 import com.example.domain.WeeklyDashboardSummary
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,7 +49,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -61,7 +81,77 @@ data class WeeklyCollectUiState(
     val agendaWeekDayCounts: Map<CollectionDay, Int> = emptyMap(),
     val agentProfile: AgentProfileEntity = AgentProfileEntity(),
     val hasLocalSnapshot: Boolean = false,
+    val cloudBackup: CloudBackupUiState = CloudBackupUiState(),
     val isLoaded: Boolean = false
+)
+
+/** What the app shows at start-up. */
+enum class LaunchState {
+    /** Checking whether this is a fresh install. */
+    LOADING,
+
+    /** Fresh install: offer Restore from Google Drive / Start fresh / demo data (like WhatsApp). */
+    WELCOME,
+
+    /** Another phone signed in with this Google account and took over; this phone is locked. */
+    LOGGED_OUT,
+    READY
+}
+
+/** Google Drive backup card state (settings come from [com.example.data.backup.CloudBackupPrefs]). */
+data class CloudBackupUiState(
+    val settings: CloudBackupSettings = CloudBackupSettings(),
+    /** Non-null while a Drive action runs, e.g. "Backing up…". */
+    val busyMessage: String? = null,
+    /** Google access expired or was revoked; the user must sign in again. */
+    val needsSignIn: Boolean = false,
+    /** Latest backup found on Drive (filled after sign-in / backup / restore check). */
+    val remoteBackup: RemoteBackupFile? = null,
+    /** Downloaded backup waiting for the user to confirm the restore. */
+    val pendingRestore: PendingDriveRestore? = null,
+    /** "Choose a backup" list (backups and rescue copies), shown instead of [pendingRestore]. */
+    val restoreChoices: RestoreChoices? = null,
+    /** Data on this phone that is not on Google Drive yet (would be lost if the phone broke). */
+    val hasUnsyncedChanges: Boolean = false,
+    /** Another phone uploaded changes after this phone took over; the user may want to restore them. */
+    val rescueNotice: RemoteBackupFile? = null
+)
+
+data class RestoreChoices(
+    val files: List<RemoteBackupFile>,
+    val isHandoff: Boolean = false,
+    val takeoverFrom: DeviceLock? = null,
+    val askedOnSignIn: Boolean = false
+)
+
+data class PendingDriveRestore(
+    val preview: BackupPreview,
+    val json: String,
+    /** The Drive file being restored (device and time are shown); null for older callers. */
+    val file: RemoteBackupFile? = null,
+    /** More than one backup / rescue copy exists, so "Choose another backup" is offered. */
+    val hasOtherChoices: Boolean = false,
+    /**
+     * Restoring moves the account to this phone (sign-in on a new / logged-out phone). Confirming
+     * claims the account, which logs out [takeoverFrom] if another phone was active.
+     */
+    val isHandoff: Boolean = false,
+    val takeoverFrom: DeviceLock? = null,
+    /**
+     * Signed in on a phone whose data differs from the account's Drive backup: the user chooses to
+     * restore it or keep this phone's data. Backups start only after that choice, so a phone's
+     * other data (e.g. demo data) never silently becomes the newest backup.
+     */
+    val askedOnSignIn: Boolean = false
+)
+
+private data class CloudOpsState(
+    val busyMessage: String? = null,
+    val needsSignIn: Boolean = false,
+    val remoteBackup: RemoteBackupFile? = null,
+    val pendingRestore: PendingDriveRestore? = null,
+    val restoreChoices: RestoreChoices? = null,
+    val rescueNotice: RemoteBackupFile? = null
 )
 
 class WeeklyCollectViewModel(application: Application) : AndroidViewModel(application) {
@@ -78,15 +168,141 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
     private val _reportMonthOffset = MutableStateFlow(0)
     private val _agendaWeekOffset = MutableStateFlow(0)
     private val _hasLocalSnapshot = MutableStateFlow(repository.hasLocalSnapshot())
+    private val cloudBackupManager = CloudBackupManager(application, repository)
+    private val _cloudOps = MutableStateFlow(CloudOpsState())
+    private val _hasUnsyncedChanges = MutableStateFlow(false)
+    private val cloudBackupFlow = combine(
+        cloudBackupManager.prefs.observe(),
+        _cloudOps,
+        _hasUnsyncedChanges
+    ) { settings, ops, unsynced ->
+        CloudBackupUiState(
+            settings = settings,
+            busyMessage = ops.busyMessage,
+            needsSignIn = ops.needsSignIn,
+            remoteBackup = ops.remoteBackup,
+            pendingRestore = ops.pendingRestore,
+            restoreChoices = ops.restoreChoices,
+            hasUnsyncedChanges = unsynced && settings.isSignedIn,
+            rescueNotice = ops.rescueNotice
+        )
+    }
 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
 
     val selectedAgendaDay: StateFlow<CollectionDay> = _selectedAgendaDay.asStateFlow()
 
+    private val _launchState = MutableStateFlow(LaunchState.LOADING)
+    val launchState: StateFlow<LaunchState> = _launchState.asStateFlow()
+
     init {
         viewModelScope.launch(Dispatchers.IO) {
-            repository.initializeSampleDataIfNeeded()
+            when {
+                cloudBackupManager.prefs.read().isLoggedOutByOtherDevice -> {
+                    _launchState.value = LaunchState.LOGGED_OUT
+                    retryPendingRescue()
+                }
+                repository.isFirstLaunch() -> _launchState.value = LaunchState.WELCOME
+                else -> {
+                    repository.initializeSampleDataIfNeeded()
+                    _launchState.value = LaunchState.READY
+                    checkActiveDevice()
+                }
+            }
+        }
+        // Back up shortly after every change to customers, accounts or payments (when signed in)
+        viewModelScope.launch {
+            combine(repository.customers, repository.accounts, repository.payments) { c, a, p -> Triple(c, a, p) }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect {
+                    if (_launchState.value == LaunchState.READY) {
+                        runCatching { cloudBackupManager.scheduleBackupSoon() }
+                    }
+                }
+        }
+        // "All changes backed up" / "not backed up yet": data on this phone vs the last Drive backup
+        viewModelScope.launch {
+            @OptIn(ExperimentalCoroutinesApi::class)
+            combine(
+                repository.customers, repository.accounts, repository.payments,
+                repository.agentProfile, cloudBackupManager.prefs.observe()
+            ) { _, _, _, _, settings -> settings.isSignedIn }
+                .mapLatest { signedIn ->
+                    signedIn && withContext(Dispatchers.IO) {
+                        runCatching { cloudBackupManager.hasUnsyncedChanges() }.getOrDefault(false)
+                    }
+                }
+                .collect { _hasUnsyncedChanges.value = it }
+        }
+        // The background worker found that another phone took over: lock the app right away
+        viewModelScope.launch {
+            cloudBackupManager.prefs.observe().collect { settings ->
+                if (settings.isLoggedOutByOtherDevice && _launchState.value == LaunchState.READY) {
+                    _launchState.value = LaunchState.LOGGED_OUT
+                }
+            }
+        }
+    }
+
+    /** Logged out with changes not on Drive yet: try uploading them (the rescue copy) now. */
+    private suspend fun retryPendingRescue() {
+        if (!cloudBackupManager.prefs.read().rescuePending) return
+        if (runCatching { cloudBackupManager.retryRescue() }.getOrDefault(false)) {
+            _snackbarEvents.emit("This phone's last changes were saved to Google Drive")
+        }
+    }
+
+    private var lastDeviceCheckMillis = 0L
+
+    /**
+     * Called when the app comes to the foreground: if another phone signed in with this Google
+     * account, lock this one ("logged out"). At most once a minute; offline is ignored.
+     */
+    fun checkActiveDevice() {
+        val now = System.currentTimeMillis()
+        if (now - lastDeviceCheckMillis < 60_000L) return
+        if (!cloudBackupManager.prefs.read().isSignedIn) return
+        if (_launchState.value == LaunchState.LOGGED_OUT) {
+            lastDeviceCheckMillis = now
+            viewModelScope.launch(Dispatchers.IO) { retryPendingRescue() }
+            return
+        }
+        if (_launchState.value != LaunchState.READY) return
+        lastDeviceCheckMillis = now
+        viewModelScope.launch(Dispatchers.IO) {
+            val other = runCatching { cloudBackupManager.checkStillActive() }.getOrNull()
+            if (other != null) {
+                _launchState.value = LaunchState.LOGGED_OUT
+                _snackbarEvents.emit("Logged out: WeeklyCollect is now active on ${other.deviceName}")
+                return@launch
+            }
+            // An old phone came online after the move and saved changes that were not in the backup
+            val rescue = runCatching { cloudBackupManager.unseenRescues() }.getOrNull()?.firstOrNull()
+            if (rescue != null && _cloudOps.value.rescueNotice?.id != rescue.id) {
+                _cloudOps.update { it.copy(rescueNotice = rescue) }
+                _snackbarEvents.emit("${rescue.deviceName ?: "Your old phone"} saved changes to Google Drive. Open More → Backup to review")
+            }
+        }
+    }
+
+    /** Welcome screen: begin without restoring, either empty or with the demo customers. */
+    fun startFresh(withDemoData: Boolean) {
+        if (_cloudOps.value.busyMessage != null) {
+            notifyMessage("Please wait for the current Google Drive task to finish")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            if (withDemoData) repository.initializeSampleDataIfNeeded() else repository.startEmpty()
+            // Signed in on the welcome screen but had no backup: this phone owns the account now
+            val prefs = cloudBackupManager.prefs
+            if (prefs.read().isSignedIn) {
+                runCatching { cloudBackupManager.claimThisDevice() }
+                if (!prefs.isFrequencyChosen()) prefs.setFrequency(BackupFrequency.DAILY)
+                cloudBackupManager.applySchedule(prefs.read().frequency)
+            }
+            _launchState.value = LaunchState.READY
         }
     }
 
@@ -121,8 +337,9 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
     val uiState: StateFlow<WeeklyCollectUiState> = combine(
         baseDataFlow,
         filterFlow,
-        reportMetaFlow
-    ) { base, filters, reportMeta ->
+        reportMetaFlow,
+        cloudBackupFlow
+    ) { base, filters, reportMeta, cloudBackup ->
         buildUiState(
             customers = base.customers,
             accounts = base.accounts,
@@ -133,7 +350,7 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
             monthOffset = reportMeta.monthOffset,
             hasSnapshot = reportMeta.hasSnapshot,
             agendaWeekOffset = reportMeta.agendaWeekOffset
-        )
+        ).copy(cloudBackup = cloudBackup)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -466,6 +683,380 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
             _snackbarEvents.emit(
                 if (ok) "Backup restored successfully" else "Invalid WeeklyCollect backup file"
             )
+        }
+    }
+
+    // ---- Google Drive backup (WhatsApp-style) ----
+
+    /**
+     * Starts Google sign-in for Drive backup. Returns the consent/account-picker screen to launch,
+     * or null when access was granted without UI (then sign-in is already being completed).
+     */
+    suspend fun startDriveSignIn(): IntentSender? {
+        val email = cloudBackupManager.prefs.read().accountEmail
+        return try {
+            when (val outcome = DriveAuthorizer.authorize(getApplication(), email)) {
+                is DriveAuthOutcome.NeedsUserConsent -> outcome.intentSender
+                is DriveAuthOutcome.Authorized -> {
+                    finishDriveSignIn(outcome)
+                    null
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _snackbarEvents.emit(signInErrorMessage(e))
+            null
+        }
+    }
+
+    /** Google's sign-in errors are bare codes ("10: "); say what is wrong and how to fix it. */
+    private fun signInErrorMessage(e: Throwable): String {
+        val code = (e as? com.google.android.gms.common.api.ApiException)?.statusCode
+        // Google reports a missing/mismatched Android OAuth client as error 8 with this text
+        if (e.message.orEmpty().contains("UNREGISTERED_ON_API_CONSOLE")) {
+            return "Google sign-in is not set up for this app yet: no Android OAuth client in Google Cloud " +
+                "matches this app's package name and SHA-1 (see README, section 5)"
+        }
+        return when (code) {
+            com.google.android.gms.common.api.CommonStatusCodes.DEVELOPER_ERROR ->
+                "Google sign-in is not set up for this app yet (error 10). In Google Cloud, add an Android " +
+                    "OAuth client with this app's package name and SHA-1 (see README, section 5)"
+            com.google.android.gms.common.api.CommonStatusCodes.NETWORK_ERROR ->
+                "Google sign-in failed: no internet connection"
+            com.google.android.gms.common.api.CommonStatusCodes.CANCELED, 12501 ->
+                "Google sign-in cancelled"
+            null -> "Google sign-in failed: ${e.message ?: e.javaClass.simpleName}"
+            else -> "Google sign-in failed (error $code): ${e.message.orEmpty()}"
+        }
+    }
+
+    /** Completes sign-in with the result of the screen returned by [startDriveSignIn]. */
+    fun completeDriveSignIn(data: Intent?) {
+        viewModelScope.launch {
+            val outcome = runCatching { DriveAuthorizer.resultFromIntent(getApplication(), data) }
+                .getOrElse {
+                    _snackbarEvents.emit(signInErrorMessage(it))
+                    return@launch
+                }
+            when (outcome) {
+                is DriveAuthOutcome.Authorized -> finishDriveSignIn(outcome)
+                is DriveAuthOutcome.NeedsUserConsent -> _snackbarEvents.emit("Google Drive access was not granted")
+            }
+        }
+    }
+
+    /**
+     * Saves the account. Like WhatsApp: if this account already has a backup, offer to restore it
+     * and do NOT start automatic backups yet (a new phone's demo data must never replace the real
+     * backup); if it has none, take the first backup now and back up daily.
+     */
+    private fun finishDriveSignIn(outcome: DriveAuthOutcome.Authorized) {
+        runDriveOp("Connecting to Google Drive…") {
+            val drive = GoogleDriveClient(outcome.accessToken)
+            val info = when {
+                outcome.email == null -> withContext(Dispatchers.IO) { drive.accountInfo() }
+                outcome.displayName == null -> runCatching { withContext(Dispatchers.IO) { drive.accountInfo() } }.getOrNull()
+                else -> null
+            }
+            val email = outcome.email ?: info?.email
+                ?: throw IllegalStateException("Could not read the Google account email")
+            val prefs = cloudBackupManager.prefs
+            prefs.setAccount(email)
+            _cloudOps.update { it.copy(needsSignIn = false) }
+
+            // Agent name from the Google account, unless the agent already typed their own
+            val googleName = outcome.displayName ?: info?.displayName
+            val nameNote = if (repository.applyAgentNameIfUnset(googleName)) ". Agent name set to $googleName" else ""
+
+            // Logged-out phone with changes not on Drive yet: save them before anything is replaced
+            if (_launchState.value == LaunchState.LOGGED_OUT && prefs.read().rescuePending &&
+                !cloudBackupManager.retryRescue()
+            ) {
+                return@runDriveOp "Could not save this phone's last changes to Google Drive. Check the internet and try again"
+            }
+
+            val otherDevice = cloudBackupManager.activeDeviceElsewhere()
+            val restorable = cloudBackupManager.listRestorable()
+            val remote = defaultRestore(restorable)
+            _cloudOps.update { it.copy(remoteBackup = cloudBackupManager.latestRemoteBackup()) }
+
+            // One active phone per account (like WhatsApp). Signing in on a new or logged-out phone,
+            // or while another phone is active, moves the account here: restore its latest backup,
+            // then this phone claims the account and the other phone is logged out.
+            val state = _launchState.value
+            if (state != LaunchState.READY || otherDevice != null) {
+                if (remote != null) {
+                    _cloudOps.update { it.copy(busyMessage = "Downloading backup…") }
+                    return@runDriveOp offerRestore(remote, restorable.size > 1, isHandoff = true, takeoverFrom = otherDevice)
+                }
+                when (state) {
+                    // Fresh install without a backup: never upload the empty database
+                    LaunchState.WELCOME ->
+                        return@runDriveOp "No backup found for $email. Choose Start fresh, or sign in with another account"
+                    LaunchState.LOGGED_OUT -> {
+                        cloudBackupManager.claimThisDevice()
+                        _launchState.value = LaunchState.READY
+                        cloudBackupManager.applySchedule(prefs.read().frequency)
+                        return@runDriveOp "Signed in as $email. WeeklyCollect is active on this phone again"
+                    }
+                    else -> cloudBackupManager.claimThisDevice() // READY, other phone had no backup
+                }
+            }
+            when {
+                remote == null -> {
+                    _cloudOps.update { it.copy(busyMessage = "Backing up…") }
+                    val uploaded = cloudBackupManager.backupNow()
+                    _cloudOps.update { it.copy(remoteBackup = uploaded) }
+                    if (!prefs.isFrequencyChosen()) prefs.setFrequency(BackupFrequency.DAILY)
+                    cloudBackupManager.applySchedule(prefs.read().frequency)
+                    "Signed in as $email$nameNote. First backup saved to Google Drive"
+                }
+                // This phone already has the data in the backup: nothing to decide
+                repository.fingerprintOf(cloudBackupManager.download(remote)) == repository.currentFingerprint() -> {
+                    prefs.setSyncedFingerprint(repository.currentFingerprint())
+                    if (!prefs.isFrequencyChosen()) prefs.setFrequency(BackupFrequency.DAILY)
+                    cloudBackupManager.applySchedule(prefs.read().frequency)
+                    "Signed in as $email$nameNote"
+                }
+                // Different data on Drive: ask before anything is backed up over it
+                else -> offerRestore(remote, restorable.size > 1, isHandoff = false, takeoverFrom = null, askedOnSignIn = true)
+            }
+        }
+    }
+
+    fun setDriveBackupFrequency(frequency: BackupFrequency) {
+        viewModelScope.launch(Dispatchers.IO) {
+            cloudBackupManager.prefs.setFrequency(frequency)
+            cloudBackupManager.applySchedule(frequency)
+            _snackbarEvents.emit(
+                if (frequency == BackupFrequency.OFF) "Automatic backup turned off"
+                else "Google Drive backup: ${frequency.label.lowercase()}"
+            )
+        }
+    }
+
+    fun backupToDriveNow() {
+        runDriveOp("Backing up…") {
+            val uploaded = cloudBackupManager.backupNow()
+            _cloudOps.update { it.copy(remoteBackup = uploaded) }
+            "Backed up to Google Drive"
+        }
+    }
+
+    /**
+     * Downloads the newest backup or rescue copy and asks the user to confirm before replacing
+     * data; "Choose another backup" in that dialog lists the older ones.
+     */
+    fun prepareDriveRestore() {
+        runDriveOp("Checking Google Drive…") {
+            val restorable = cloudBackupManager.listRestorable()
+            val newest = defaultRestore(restorable)
+                ?: return@runDriveOp "No backup found on Google Drive for this account"
+            offerRestore(newest, restorable.size > 1, isHandoff = false, takeoverFrom = null)
+        }
+    }
+
+    /**
+     * What a restore offers first: the newest normal backup (the active phone's data). A rescue copy
+     * is newer by time but holds an old phone's data, so it is only restored when the user picks it
+     * (Choose another backup / the rescue notice). Only rescue copies on Drive → the newest one.
+     */
+    private fun defaultRestore(files: List<RemoteBackupFile>): RemoteBackupFile? =
+        files.firstOrNull { !it.isRescue } ?: files.firstOrNull()
+
+    /** Downloads [file] and shows the confirm dialog. Returns the snackbar message (null = none). */
+    private suspend fun offerRestore(
+        file: RemoteBackupFile,
+        hasOtherChoices: Boolean,
+        isHandoff: Boolean,
+        takeoverFrom: DeviceLock?,
+        askedOnSignIn: Boolean = false
+    ): String? {
+        val json = cloudBackupManager.download(file)
+        val preview = repository.inspectBackupJson(json)
+            ?: return "This backup can't be read. Update the app and try again"
+        _cloudOps.update {
+            it.copy(
+                restoreChoices = null,
+                pendingRestore = PendingDriveRestore(
+                    preview, json, file = file, hasOtherChoices = hasOtherChoices,
+                    isHandoff = isHandoff, takeoverFrom = takeoverFrom, askedOnSignIn = askedOnSignIn
+                )
+            )
+        }
+        return null
+    }
+
+    /** "Choose another backup": lists every backup and rescue copy on Drive. */
+    fun showDriveRestoreChoices() {
+        val pending = _cloudOps.value.pendingRestore
+        val notice = _cloudOps.value.rescueNotice
+        _cloudOps.update { it.copy(pendingRestore = null) }
+        runDriveOp("Checking Google Drive…") {
+            val files = cloudBackupManager.listRestorable()
+            if (files.isEmpty()) return@runDriveOp "No backup found on Google Drive for this account"
+            _cloudOps.update {
+                it.copy(
+                    restoreChoices = RestoreChoices(
+                        files,
+                        isHandoff = pending?.isHandoff == true,
+                        takeoverFrom = pending?.takeoverFrom,
+                        askedOnSignIn = pending?.askedOnSignIn == true
+                    ),
+                    rescueNotice = if (notice != null) null else it.rescueNotice
+                )
+            }
+            null
+        }
+    }
+
+    fun chooseDriveRestore(file: RemoteBackupFile) {
+        val choices = _cloudOps.value.restoreChoices ?: return
+        _cloudOps.update { it.copy(restoreChoices = null) }
+        runDriveOp("Downloading backup…") {
+            offerRestore(file, choices.files.size > 1, choices.isHandoff, choices.takeoverFrom, choices.askedOnSignIn)
+        }
+    }
+
+    fun dismissDriveRestoreChoices() {
+        val choices = _cloudOps.value.restoreChoices ?: return
+        _cloudOps.update { it.copy(restoreChoices = null) }
+        if (choices.isHandoff) declineHandoff(choices.takeoverFrom)
+        if (choices.askedOnSignIn) keepPhoneDataAfterSignIn()
+    }
+
+    /** Rescue notice: keep the current data; the rescue copy stays on Drive (Restore → Choose). */
+    fun dismissRescueNotice() {
+        _cloudOps.update { it.copy(rescueNotice = null) }
+        viewModelScope.launch(Dispatchers.IO) { runCatching { cloudBackupManager.markRescuesSeen() } }
+    }
+
+    /**
+     * Restores the confirmed backup. Current data is saved as the local snapshot first. For a
+     * handoff, this phone claims the account first, so the old phone stops backing up before the
+     * data lands here.
+     */
+    fun confirmDriveRestore() {
+        val pending = _cloudOps.value.pendingRestore ?: return
+        _cloudOps.update { it.copy(pendingRestore = null) }
+        runDriveOp("Restoring…") {
+            if (pending.isHandoff) cloudBackupManager.claimThisDevice()
+            if (!cloudBackupManager.restore(pending.json)) {
+                return@runDriveOp "Could not restore the Google Drive backup. Your data was not changed"
+            }
+            _launchState.value = LaunchState.READY
+            runCatching { cloudBackupManager.markRescuesSeen() }
+            _cloudOps.update { it.copy(rescueNotice = null) }
+            _hasLocalSnapshot.value = true
+            _launchState.value = LaunchState.READY
+            val prefs = cloudBackupManager.prefs
+            if (!prefs.isFrequencyChosen()) prefs.setFrequency(BackupFrequency.DAILY)
+            cloudBackupManager.applySchedule(prefs.read().frequency)
+            pending.takeoverFrom?.let { "Restored. WeeklyCollect is now active on this phone; ${it.deviceName} is logged out" }
+                ?: "Restored from Google Drive. Previous data saved as local snapshot"
+        }
+    }
+
+    fun dismissDriveRestore() {
+        val pending = _cloudOps.value.pendingRestore
+        _cloudOps.update { it.copy(pendingRestore = null) }
+        if (pending?.isHandoff == true) declineHandoff(pending.takeoverFrom)
+        if (pending?.askedOnSignIn == true) keepPhoneDataAfterSignIn()
+    }
+
+    /**
+     * Signed in and chose to keep this phone's data instead of the Drive backup: start backing up.
+     * The earlier Drive backups are kept (Restore → Choose another backup).
+     */
+    private fun keepPhoneDataAfterSignIn() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val prefs = cloudBackupManager.prefs
+            if (!prefs.read().isSignedIn) return@launch
+            if (!prefs.isFrequencyChosen()) prefs.setFrequency(BackupFrequency.DAILY)
+            cloudBackupManager.applySchedule(prefs.read().frequency)
+            _snackbarEvents.emit(
+                "Kept this phone's data. It will be the newest Google Drive backup; " +
+                    "earlier backups stay under Restore → Choose another backup"
+            )
+        }
+    }
+
+    /**
+     * Declined to move the account here from the app's Backup screen: don't stay signed in, or
+     * this phone and the active one would overwrite each other's backups.
+     */
+    private fun declineHandoff(takeoverFrom: DeviceLock?) {
+        if (_launchState.value != LaunchState.READY) return
+        viewModelScope.launch(Dispatchers.IO) {
+            cloudBackupManager.prefs.setAccount(null)
+            cloudBackupManager.applySchedule(BackupFrequency.OFF)
+            _snackbarEvents.emit(
+                "Not signed in. The account stays active on ${takeoverFrom?.deviceName ?: "the other phone"}"
+            )
+        }
+    }
+
+    /**
+     * Signs out like WhatsApp: saves every change to Google Drive (checked by reading it back),
+     * frees the account for another phone, then clears this phone and shows the welcome screen.
+     * If the backup fails, nothing is deleted and the user stays signed in.
+     */
+    fun signOutDrive() {
+        runDriveOp("Saving all changes to Google Drive…") {
+            try {
+                cloudBackupManager.signOut()
+            } catch (e: SignOutBackupException) {
+                return@runDriveOp "Not signed out: ${e.message}. Nothing was deleted. Try again when online"
+            } catch (e: java.io.IOException) {
+                return@runDriveOp "Not signed out: could not reach Google Drive. Nothing was deleted. Try again when online"
+            }
+            _cloudOps.value = CloudOpsState(busyMessage = _cloudOps.value.busyMessage)
+            _hasLocalSnapshot.value = false
+            _launchState.value = LaunchState.WELCOME
+            "Signed out. All data is saved on Google Drive; sign in on any phone to restore it"
+        }
+    }
+
+    /** Runs one Drive action at a time with a busy label; [block] returns the snackbar message (or null). */
+    private fun runDriveOp(busyMessage: String, block: suspend () -> String?) {
+        var started = false
+        _cloudOps.update { current ->
+            if (current.busyMessage != null) {
+                started = false
+                current
+            } else {
+                started = true
+                current.copy(busyMessage = busyMessage)
+            }
+        }
+        if (!started) {
+            notifyMessage("Please wait for the current Google Drive task to finish")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val message = try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: DeviceLoggedOutException) {
+                _launchState.value = LaunchState.LOGGED_OUT
+                "Logged out: WeeklyCollect is now active on ${e.activeDevice.deviceName}"
+            } catch (e: GoogleSignInRequiredException) {
+                _cloudOps.update { it.copy(needsSignIn = true) }
+                "Google access expired. Sign in again"
+            } catch (e: DriveApiException) {
+                val hint = if (e.code == 403) " (is the Google Drive API enabled for this app?)" else ""
+                cloudBackupManager.prefs.recordError("Google Drive error ${e.code}$hint")
+                "Google Drive error ${e.code}$hint"
+            } catch (e: java.io.IOException) {
+                "Could not reach Google Drive. Check your internet connection"
+            } catch (e: Exception) {
+                "Google Drive backup failed: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                _cloudOps.update { it.copy(busyMessage = null) }
+            }
+            message?.let { _snackbarEvents.emit(it) }
         }
     }
 

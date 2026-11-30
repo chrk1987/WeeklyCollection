@@ -63,7 +63,11 @@ import com.example.ui.screens.CollectionsScreen
 import com.example.ui.screens.CustomerDetailScreen
 import com.example.ui.screens.CustomersScreen
 import com.example.ui.screens.HomeScreen
+import com.example.ui.components.DriveBackupActions
 import com.example.ui.screens.MoreScreen
+import com.example.ui.screens.LoggedOutScreen
+import com.example.ui.screens.WelcomeScreen
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.example.ui.screens.MoreSection
 import com.example.ui.theme.DarkBackground
 import com.example.ui.theme.DarkBorder
@@ -155,6 +159,58 @@ fun WeeklyCollectApp(
         viewModel.snackbarEvents.collect { msg ->
             snackbarHostState.showSnackbar(msg)
         }
+    }
+
+    val driveActions = remember(viewModel) {
+        DriveBackupActions(
+            startSignIn = viewModel::startDriveSignIn,
+            completeSignIn = viewModel::completeDriveSignIn,
+            setFrequency = viewModel::setDriveBackupFrequency,
+            backupNow = viewModel::backupToDriveNow,
+            prepareRestore = viewModel::prepareDriveRestore,
+            confirmRestore = viewModel::confirmDriveRestore,
+            dismissRestore = viewModel::dismissDriveRestore,
+            signOut = viewModel::signOutDrive,
+            showRestoreChoices = viewModel::showDriveRestoreChoices,
+            chooseRestore = viewModel::chooseDriveRestore,
+            dismissRestoreChoices = viewModel::dismissDriveRestoreChoices,
+            dismissRescueNotice = viewModel::dismissRescueNotice
+        )
+    }
+
+    // Each time the app comes to the front, check that no other phone took over this Google account
+    LifecycleResumeEffect(viewModel) {
+        viewModel.checkActiveDevice()
+        onPauseOrDispose { }
+    }
+
+    // Fresh install: WhatsApp-style "Restore from Google Drive" before anything else
+    val launchState by viewModel.launchState.collectAsStateWithLifecycle()
+    if (launchState != LaunchState.READY) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = DarkBackground,
+            contentWindowInsets = WindowInsets.safeDrawing,
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+        ) { padding ->
+            when (launchState) {
+                LaunchState.WELCOME -> WelcomeScreen(
+                    cloudBackup = uiState.cloudBackup,
+                    driveActions = driveActions,
+                    onStartFresh = viewModel::startFresh,
+                    onNotify = viewModel::notifyMessage,
+                    modifier = Modifier.padding(padding)
+                )
+                LaunchState.LOGGED_OUT -> LoggedOutScreen(
+                    cloudBackup = uiState.cloudBackup,
+                    driveActions = driveActions,
+                    onNotify = viewModel::notifyMessage,
+                    modifier = Modifier.padding(padding)
+                )
+                else -> Unit
+            }
+        }
+        return
     }
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
@@ -273,7 +329,11 @@ fun WeeklyCollectApp(
                         requestedMoreSection = MoreSection.MONTHLY_REPORT
                         navigateToTab(WeeklyCollectRoutes.MORE)
                     },
-                    onPlanFinance = { showPlanCustomerPicker = true }
+                    onPlanFinance = { showPlanCustomerPicker = true },
+                    onOpenMyBusiness = {
+                        requestedMoreSection = MoreSection.PROFILE
+                        navigateToTab(WeeklyCollectRoutes.MORE)
+                    }
                 )
             }
 
@@ -375,6 +435,7 @@ fun WeeklyCollectApp(
                     onRestoreLocalSnapshot = viewModel::restoreFromLocalSnapshot,
                     onResetSampleData = viewModel::resetToSampleData,
                     onNotify = viewModel::notifyMessage,
+                    driveBackupActions = driveActions,
                     requestedSection = requestedMoreSection,
                     onConsumeRequestedSection = { requestedMoreSection = null },
                     hubResetTrigger = moreHubResetCounter
@@ -390,6 +451,7 @@ fun WeeklyCollectApp(
             defaultMethod = PaymentMethod.fromLabel(uiState.agentProfile.defaultPaymentMethod),
             initialGivenEpochDay = planGivenEpochDay,
             existingCustomerCodes = uiState.customers.mapNotNull { it.customer.customerCode.takeIf(String::isNotBlank) }.toSet(),
+            knownAreas = uiState.customers.map { it.customer.placeArea },
             onDismiss = {
                 showCustomerSheet = false
                 planGivenEpochDay = null

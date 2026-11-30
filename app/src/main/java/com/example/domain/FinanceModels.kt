@@ -324,8 +324,86 @@ data class DashboardSummary(
     val plannedDisbursements: List<PlannedDisbursement> = emptyList(),
     val plannedTotal: Long = 0L,
     val weeklyInstalmentTotal: Long = 0L,
-    val monthlyInstalmentTotal: Long = 0L
+    val monthlyInstalmentTotal: Long = 0L,
+    val moneyInMarket: MoneyInMarket = MoneyInMarket()
 )
+
+/**
+ * The agent's money: what is invested in running loans, what customers still owe, and the profit.
+ * A loan is running from its given date until every instalment is paid; then it is completed and
+ * moves out of the running numbers into the completed ones. Profit is earned in proportion to what
+ * was repaid (each instalment carries its share of profit).
+ */
+data class MoneyInMarket(
+    val runningLoans: Int = 0,
+    /** Principal given on running loans. */
+    val invested: Long = 0L,
+    /** Instalments still to be paid on running loans. */
+    val toCollect: Long = 0L,
+    /** Already repaid on running loans. */
+    val collected: Long = 0L,
+    /** Profit when every running loan is fully repaid. */
+    val expectedProfit: Long = 0L,
+    /** Profit share of what was repaid so far on running loans. */
+    val earnedProfit: Long = 0L,
+    val completedLoans: Int = 0,
+    val completedInvested: Long = 0L,
+    val completedReturned: Long = 0L
+) {
+    val completedProfit: Long get() = completedReturned - completedInvested
+    /** All profit made so far: completed loans plus the earned share of running loans. */
+    val totalProfitEarned: Long get() = completedProfit + earnedProfit
+    /** Share of the running loans' repayable amount already collected, 0..100. */
+    val collectedPercent: Int
+        get() = (collected + toCollect).let { total -> if (total <= 0L) 0 else (collected * 100 / total).toInt() }
+    /** Every loan given so far, running and completed. */
+    val totalGiven: Long get() = invested + completedInvested
+    /** Everything customers have repaid so far, running and completed. */
+    val totalCollected: Long get() = collected + completedReturned
+
+    companion object {
+        /**
+         * Loans given on or before [todayEpochDay] (future-dated ones are planned disbursements).
+         * Completed loans count whether or not they were paused; paused unfinished loans are left
+         * out of the running numbers, as before.
+         */
+        fun from(schedules: Collection<AccountSchedule>, todayEpochDay: Long): MoneyInMarket {
+            return fromGiven(schedules, todayEpochDay)
+        }
+
+        /**
+         * The same numbers per Place / Area (village), largest amount still to collect first.
+         * Areas with no running or completed loans are left out.
+         */
+        fun byArea(customers: List<CustomerWithAccounts>, todayEpochDay: Long): List<Pair<String, MoneyInMarket>> =
+            customers
+                .groupBy { it.customer.placeArea.trim().ifEmpty { "No area" } }
+                .map { (area, list) -> area to fromGiven(list.flatMap { it.schedules.values }, todayEpochDay) }
+                .filter { (_, m) -> m.runningLoans + m.completedLoans > 0 }
+                .sortedWith(compareByDescending<Pair<String, MoneyInMarket>> { it.second.toCollect }.thenBy { it.first })
+
+        private fun fromGiven(schedules: Collection<AccountSchedule>, todayEpochDay: Long): MoneyInMarket {
+            val given = schedules.filter { it.account.startDateEpochDay <= todayEpochDay }
+            val (completed, notCompleted) = given.partition { it.isCompleted }
+            val running = notCompleted.filter { it.account.isActive }
+            fun profitOf(s: AccountSchedule) = s.totalRepayable - s.account.principalAmount
+            return MoneyInMarket(
+                runningLoans = running.size,
+                invested = running.sumOf { it.account.principalAmount },
+                toCollect = running.sumOf { it.remainingAmount },
+                collected = running.sumOf { it.totalPaid.coerceAtMost(it.totalRepayable) },
+                expectedProfit = running.sumOf { profitOf(it) },
+                earnedProfit = running.sumOf { s ->
+                    if (s.totalRepayable <= 0L) 0L
+                    else s.totalPaid.coerceAtMost(s.totalRepayable) * profitOf(s) / s.totalRepayable
+                },
+                completedLoans = completed.size,
+                completedInvested = completed.sumOf { it.account.principalAmount },
+                completedReturned = completed.sumOf { it.totalPaid }
+            )
+        }
+    }
+}
 
 data class PlannedDisbursement(
     val account: FinanceAccountEntity,

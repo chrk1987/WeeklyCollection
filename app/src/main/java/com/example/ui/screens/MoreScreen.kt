@@ -98,6 +98,11 @@ import com.example.domain.PaymentMethod
 import com.example.ui.WeeklyCollectUiState
 import com.example.ui.components.CurrencyText
 import com.example.ui.components.CustomerAvatar
+import com.example.ui.components.DriveBackupActions
+import com.example.ui.components.DriveBackupCard
+import com.example.ui.components.AgentMoneySummary
+import com.example.domain.MoneyInMarket
+import com.example.ui.components.GoogleAccountCard
 import com.example.ui.components.FintechCard
 import com.example.ui.components.GroupedCollectionBarChart
 import com.example.ui.components.MethodSplitSection
@@ -144,6 +149,7 @@ fun MoreScreen(
     onRestoreLocalSnapshot: () -> Unit,
     onResetSampleData: () -> Unit,
     onNotify: (String) -> Unit,
+    driveBackupActions: DriveBackupActions,
     requestedSection: MoreSection? = null,
     onConsumeRequestedSection: () -> Unit = {},
     hubResetTrigger: Int = 0,
@@ -172,6 +178,8 @@ fun MoreScreen(
         MoreSection.HUB -> MoreHubView(
             uiState = uiState,
             onSelectSection = { activeSection = it },
+            driveBackupActions = driveBackupActions,
+            onNotify = onNotify,
             modifier = modifier
         )
         MoreSection.MONTHLY_REPORT -> MonthlyReportSubView(
@@ -196,6 +204,7 @@ fun MoreScreen(
             onRestoreLocalSnapshot = onRestoreLocalSnapshot,
             onResetSampleData = onResetSampleData,
             onNotify = onNotify,
+            driveBackupActions = driveBackupActions,
             onBack = { activeSection = MoreSection.HUB },
             modifier = modifier
         )
@@ -212,6 +221,8 @@ fun MoreScreen(
 private fun MoreHubView(
     uiState: WeeklyCollectUiState,
     onSelectSection: (MoreSection) -> Unit,
+    driveBackupActions: DriveBackupActions,
+    onNotify: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val profile = uiState.agentProfile
@@ -284,7 +295,7 @@ private fun MoreHubView(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${profile.agentCode} • ${profile.branchArea}",
+                                text = listOf(profile.agentCode, profile.branchArea).filter { it.isNotBlank() }.joinToString(" • "),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = DualBlueText,
                                 maxLines = 1,
@@ -299,6 +310,15 @@ private fun MoreHubView(
                         )
                     }
                 }
+            }
+
+            // Who is signed in, and Sign out (to stop using this phone or switch Google account)
+            item {
+                GoogleAccountCard(
+                    state = uiState.cloudBackup,
+                    actions = driveBackupActions,
+                    onNotify = onNotify
+                )
             }
 
             item {
@@ -331,7 +351,7 @@ private fun MoreHubView(
                     iconBg = DualEmeraldSoft,
                     iconTint = DualEmeraldText,
                     title = "Backup & Restore",
-                    subtitle = "JSON export/import & snapshots",
+                    subtitle = "Google Drive, JSON & snapshots",
                     testTag = "more_backup",
                     onClick = { onSelectSection(MoreSection.BACKUP) }
                 )
@@ -949,6 +969,7 @@ private fun BackupSubView(
     onRestoreLocalSnapshot: () -> Unit,
     onResetSampleData: () -> Unit,
     onNotify: (String) -> Unit,
+    driveBackupActions: DriveBackupActions,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1338,6 +1359,14 @@ private fun BackupSubView(
             }
 
             item {
+                DriveBackupCard(
+                    state = uiState.cloudBackup,
+                    actions = driveBackupActions,
+                    onNotify = onNotify
+                )
+            }
+
+            item {
                 FintechCard(contentPadding = 16.dp) {
                     SectionHeader(
                         title = "Quick Local Snapshot",
@@ -1553,10 +1582,6 @@ private fun ProfileSubView(
     var phone by remember(profile) { mutableStateOf(profile.phoneNumber) }
     var branchArea by remember(profile) { mutableStateOf(profile.branchArea) }
 
-    val totalCollectedAllTime = remember(uiState.payments) {
-        uiState.payments.sumOf { it.payment.amount }
-    }
-
     val darkFieldColors = OutlinedTextFieldDefaults.colors(
         focusedContainerColor = DarkSurfaceElevated,
         unfocusedContainerColor = DarkSurfaceElevated,
@@ -1596,7 +1621,7 @@ private fun ProfileSubView(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "$agentCode • $branchArea",
+                                text = listOf(agentCode, branchArea).filter { it.isNotBlank() }.joinToString(" • "),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = DualEmeraldText,
                                 fontWeight = FontWeight.SemiBold,
@@ -1629,17 +1654,17 @@ private fun ProfileSubView(
                                 )
                             }
                             Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("Portfolio", style = MaterialTheme.typography.labelSmall, color = TextMuted, maxLines = 1, softWrap = false)
+                                Text("Running loans", style = MaterialTheme.typography.labelSmall, color = TextMuted, maxLines = 1, softWrap = false)
                                 CurrencyText(
-                                    text = FinanceCalculator.formatInr(uiState.dashboard.totalFinanceGiven),
+                                    text = uiState.dashboard.moneyInMarket.runningLoans.toString(),
                                     style = MaterialTheme.typography.titleSmall,
                                     color = DualBlueText
                                 )
                             }
                             Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
-                                Text("Collected", style = MaterialTheme.typography.labelSmall, color = TextMuted, maxLines = 1, softWrap = false)
+                                Text("Completed", style = MaterialTheme.typography.labelSmall, color = TextMuted, maxLines = 1, softWrap = false)
                                 CurrencyText(
-                                    text = FinanceCalculator.formatInr(totalCollectedAllTime),
+                                    text = uiState.dashboard.moneyInMarket.completedLoans.toString(),
                                     style = MaterialTheme.typography.titleSmall,
                                     color = DualEmeraldText
                                 )
@@ -1647,6 +1672,13 @@ private fun ProfileSubView(
                         }
                     }
                 }
+            }
+
+            // Money given, to be returned and profit (detailed; amounts hidden until the eye is tapped)
+            item {
+                val today = DateHelper.todayEpochDay()
+                val byArea = remember(uiState.customers) { MoneyInMarket.byArea(uiState.customers, today) }
+                AgentMoneySummary(money = uiState.dashboard.moneyInMarket, byArea = byArea)
             }
 
             item {
@@ -1703,10 +1735,10 @@ private fun ProfileSubView(
                             onClick = {
                                 onSave(
                                     profile.copy(
-                                        agentName = agentName.trim().ifBlank { "Rajesh Verma" },
+                                        agentName = agentName.trim().ifBlank { AgentProfileEntity.DEFAULT_AGENT_NAME },
                                         agentCode = agentCode.trim().ifBlank { "WC-AGT-042" },
                                         phoneNumber = phone,
-                                        branchArea = branchArea.trim().ifBlank { "Central Market Zone" }
+                                        branchArea = branchArea.trim()
                                     )
                                 )
                             },

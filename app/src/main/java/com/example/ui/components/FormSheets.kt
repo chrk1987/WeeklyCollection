@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.domain.AreaSuggestions
 import com.example.domain.paymentFrequency
 import com.example.domain.PaymentFrequency
 import com.example.domain.Instalments
@@ -131,6 +132,8 @@ fun CustomerFormSheet(
     defaultMethod: PaymentMethod,
     initialGivenEpochDay: Long? = null,
     existingCustomerCodes: Set<String> = emptySet(),
+    /** Areas of the agent's customers; offered as one-tap Place / Area choices. */
+    knownAreas: List<String> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (
         customerCode: String,
@@ -370,19 +373,37 @@ fun CustomerFormSheet(
                 shape = RoundedCornerShape(12.dp)
             )
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                listOf("Gandhi Nagar", "MG Road Market", "Station Bazaar", "Anna Colony", "Nehru Chowk", "Lakshmi Puram").forEach { areaSuggestion ->
-                    FilterChip(
-                        selected = placeArea.equals(areaSuggestion, ignoreCase = true),
-                        onClick = { placeArea = areaSuggestion; errorMessage = null },
-                        label = { Text(areaSuggestion, maxLines = 1, softWrap = false) },
-                        colors = blueFilterChipColors()
-                    )
+            // Areas already used for this agent's customers; filters as the agent types
+            val allAreas = remember(knownAreas) { AreaSuggestions.suggest(knownAreas) }
+            val areaChoices = remember(knownAreas, placeArea) {
+                val typed = placeArea.trim()
+                val matching = AreaSuggestions.suggest(knownAreas, typed)
+                // Picked or fully typed an existing area: keep showing every area so it can be changed
+                if (matching.isEmpty() || matching.any { it.equals(typed, ignoreCase = true) }) allAreas else matching
+            }
+            if (areaChoices.isEmpty()) {
+                Text(
+                    text = "Type the village or area. Areas you enter are saved here as quick choices for your next customers.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted,
+                    modifier = Modifier.testTag("place_suggestions_hint")
+                )
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .testTag("place_suggestions"),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    areaChoices.forEach { areaSuggestion ->
+                        FilterChip(
+                            selected = placeArea.trim().equals(areaSuggestion, ignoreCase = true),
+                            onClick = { placeArea = areaSuggestion; errorMessage = null },
+                            label = { Text(areaSuggestion, maxLines = 1, softWrap = false) },
+                            colors = blueFilterChipColors()
+                        )
+                    }
                 }
             }
 

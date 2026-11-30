@@ -85,6 +85,7 @@ object DashboardCalculator {
             plannedTotal = plannedDisbursements.sumOf { it.account.principalAmount },
             weeklyInstalmentTotal = givenAccounts.filter { it.paymentFrequency == PaymentFrequency.WEEKLY }.sumOf { it.weeklyAmount },
             monthlyInstalmentTotal = givenAccounts.filter { it.paymentFrequency == PaymentFrequency.MONTHLY }.sumOf { it.weeklyAmount },
+            moneyInMarket = MoneyInMarket.from(schedules.values, referenceTodayEpochDay),
             todayExpected = todayItems.sumOf { it.account.weeklyAmount },
             todayCollected = maxOf(todayScheduledCollected, todayPaymentsTotal),
             todayPending = todayItems.sumOf { it.remainingThisWeek },

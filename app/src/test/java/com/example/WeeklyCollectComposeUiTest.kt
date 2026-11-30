@@ -16,7 +16,9 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.backup.CloudBackupPrefs
 import com.example.data.local.WeeklyCollectDatabase
 import org.junit.Rule
 import org.junit.Test
@@ -47,6 +49,13 @@ class WeeklyCollectComposeUiTest {
 
     private fun resetDatabaseSingleton() {
         val context = ApplicationProvider.getApplicationContext<Context>()
+        // The lifecycle library caches the default AndroidViewModelFactory (and with it the
+        // FIRST test's Application) in a static. Clear it so each test's ViewModel uses this
+        // test's Application, whose prefs and database are reset below.
+        ViewModelProvider.AndroidViewModelFactory::class.java.getDeclaredField("_instance").apply {
+            isAccessible = true
+            set(null, null)
+        }
         val field = WeeklyCollectDatabase::class.java.getDeclaredField("INSTANCE")
         field.isAccessible = true
         (field.get(null) as? WeeklyCollectDatabase)?.close()
@@ -56,9 +65,19 @@ class WeeklyCollectComposeUiTest {
             .edit()
             .clear()
             .commit()
+        // Google Drive settings (signed-in account etc.) must not leak between tests
+        context.getSharedPreferences(CloudBackupPrefs.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .commit()
     }
 
     private fun waitForSeededApp() {
+        // Fresh install shows the welcome screen first; tests use the demo data
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithTag("welcome_demo_data_button").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("welcome_demo_data_button").performScrollTo().performClick()
         composeRule.waitUntil(10_000) {
             composeRule.onAllNodesWithTag("home_lazy_column").fetchSemanticsNodes().isNotEmpty()
         }
@@ -68,6 +87,62 @@ class WeeklyCollectComposeUiTest {
             composeRule.onAllNodesWithText("14 active accounts").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.waitForIdle()
+    }
+
+    @Test
+    fun freshInstall_showsWelcome_andStartFreshOpensEmptyApp() {
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithTag("welcome_screen").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("welcome_restore_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("welcome_start_fresh_button").performScrollTo().performClick()
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithTag("nav_customers").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("nav_customers").performClick()
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithText("Sita", substring = true).fetchSemanticsNodes().isEmpty() &&
+                composeRule.onAllNodesWithTag("welcome_screen").fetchSemanticsNodes().isEmpty()
+        }
+    }
+
+    @Test
+    fun moreScreen_showsGoogleAccountWithSignInAndSignOut() {
+        waitForSeededApp()
+        composeRule.onNodeWithTag("nav_more").performClick()
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithTag("google_account_card").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("google_account_email").assertTextContains("Not signed in")
+        composeRule.onNodeWithTag("more_sign_in_button").assertIsDisplayed()
+
+        // Signed in (e.g. on the welcome screen before choosing demo data): Sign out is right there
+        CloudBackupPrefs(ApplicationProvider.getApplicationContext()).setAccount("agent@example.com")
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithTag("more_sign_out_button").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("google_account_email").assertTextContains("agent@example.com")
+        composeRule.onNodeWithTag("more_sign_out_button").performClick()
+        composeRule.onNodeWithText("Sign out of this phone?").assertIsDisplayed()
+        composeRule.onNodeWithText("Cancel").performClick()
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithText("Sign out of this phone?").fetchSemanticsNodes().isEmpty()
+        }
+    }
+
+    @Test
+    fun homeMyBusinessOpensProfileSummaryWithAmountsHidden() {
+        waitForSeededApp()
+        composeRule.onNodeWithTag("kpi_my_business").performScrollTo().performClick()
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithTag("agent_money_summary").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("agent_profit_earned").performScrollTo().assertTextContains("••••", substring = true)
+        composeRule.onNodeWithTag("agent_money_toggle").performClick()
+        composeRule.onNodeWithTag("agent_profit_earned").assertTextContains("₹", substring = true)
+        composeRule.onAllNodesWithText("••••", substring = true).fetchSemanticsNodes().let { nodes ->
+            assert(nodes.none { it.config.toString().contains("agent_profit_earned") })
+        }
     }
 
     @Test
@@ -230,8 +305,9 @@ class WeeklyCollectComposeUiTest {
             .performScrollToNode(hasTestTag("save_snapshot_button"))
         composeRule.onNodeWithTag("save_snapshot_button").performClick()
 
+        // Scroll past the JSON row so it is not under a queued snackbar at the bottom edge
         composeRule.onNodeWithTag("more_backup_list")
-            .performScrollToNode(hasTestTag("preview_json_button"))
+            .performScrollToNode(hasTestTag("reset_sample_data_button"))
         composeRule.onNodeWithTag("preview_json_button").performClick()
         composeRule.waitUntil(5_000) {
             composeRule.onAllNodesWithText("JSON Backup Preview").fetchSemanticsNodes().isNotEmpty()
