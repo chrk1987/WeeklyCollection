@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.domain.paymentFrequency
 import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ChevronLeft
@@ -96,7 +97,7 @@ fun AgendaScreen(
     val dayEpoch = weekStart + (selectedDay.dayNumber - 1)
 
     val dayItemsAll = uiState.agendaWeekItems
-        .filter { it.account.isActive && it.account.collectionDayNumber == selectedDay.dayNumber }
+        .filter { it.account.isActive && it.dueEpochDay == dayEpoch }
         .sortedBy {
             when (it.status) {
                 PaymentStatus.OVERDUE -> 0
@@ -492,7 +493,7 @@ private fun AgendaAccountCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = item.customer.fullName,
+                        text = item.customer.displayName,
                         style = MaterialTheme.typography.titleMedium,
                         color = TextPrimary,
                         fontWeight = FontWeight.Bold,
@@ -576,7 +577,7 @@ private fun AgendaAccountCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${FinanceCalculator.formatInr(item.account.principalAmount)} • Wk ${item.currentWeekNumber}/${item.account.totalWeeks} (${item.weeksPaid} paid)",
+                        text = "${FinanceCalculator.formatInr(item.account.principalAmount)} • ${item.account.paymentFrequency.prefix} ${item.currentWeekNumber}/${item.account.totalWeeks} (${item.weeksPaid} paid)",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextMuted,
                         maxLines = 1,
@@ -587,7 +588,7 @@ private fun AgendaAccountCard(
                 Spacer(modifier = Modifier.width(8.dp))
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = "Weekly",
+                        text = item.account.paymentFrequency.label,
                         style = MaterialTheme.typography.labelSmall,
                         color = TextMuted,
                         maxLines = 1,

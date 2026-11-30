@@ -70,7 +70,6 @@ object InstalmentSchedule {
         todayEpochDay: Long = DateHelper.todayEpochDay()
     ): AccountSchedule {
         val weekly = account.weeklyAmount
-        val firstDue = DateHelper.firstDueEpochDay(account.startDateEpochDay, account.collectionDayNumber)
         val sorted = payments
             .filter { it.accountId == account.id && it.amount > 0L }
             .sortedWith(compareBy({ it.paymentDateEpochDay }, { it.paymentTimeMillis }, { it.id }))
@@ -88,7 +87,7 @@ object InstalmentSchedule {
                     val take = minOf(left, weekly - paidPerWeek[weekCursor])
                     paidPerWeek[weekCursor] += take
                     creditsPerWeek[weekCursor].add(WeekCredit(payment.id, payment.paymentDateEpochDay, take))
-                    cleared.add(ClearedWeek(weekCursor + 1, firstDue + weekCursor * 7L, take))
+                    cleared.add(ClearedWeek(weekCursor + 1, Instalments.dueDate(account, weekCursor), take))
                     left -= take
                     if (paidPerWeek[weekCursor] >= weekly) weekCursor++
                 }
@@ -97,7 +96,7 @@ object InstalmentSchedule {
         }
 
         val weeks = paidPerWeek.indices.map { i ->
-            val due = firstDue + i * 7L
+            val due = Instalments.dueDate(account, i)
             val paid = paidPerWeek[i]
             val state = when {
                 weekly > 0L && paid >= weekly -> WeekState.PAID
@@ -147,7 +146,12 @@ object InstalmentSchedule {
     }
 
     /** e.g. "Wk 3 (18 Jun, late) + Wk 4 (25 Jun, advance)". */
-    fun describeCleared(cleared: List<ClearedWeek>, paidOnEpochDay: Long, weeklyAmount: Long): String {
+    fun describeCleared(
+        cleared: List<ClearedWeek>,
+        paidOnEpochDay: Long,
+        weeklyAmount: Long,
+        prefix: String = "Wk"
+    ): String {
         if (cleared.isEmpty()) return "Extra (all weeks already paid)"
         return cleared.joinToString(" + ") { c ->
             val timing = when {
@@ -156,7 +160,7 @@ object InstalmentSchedule {
                 else -> ""
             }
             val part = if (c.amount < weeklyAmount) " part ${FinanceCalculator.formatInr(c.amount)}" else ""
-            "Wk ${c.weekNumber} (${DateHelper.formatShortDate(c.dueEpochDay)}$timing)$part"
+            "$prefix ${c.weekNumber} (${DateHelper.formatShortDate(c.dueEpochDay)}$timing)$part"
         }
     }
 }

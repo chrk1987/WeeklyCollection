@@ -7,7 +7,25 @@ package com.example.domain
 object ReportExporter {
 
     /** UTF-8 byte-order mark so Excel shows ₹ and local-language village names correctly. */
-    const val CSV_BOM = "﻿"
+    const val CSV_BOM = "\uFEFF"
+
+    /** "Wednesday" for weekly accounts, "Monthly (date 05)" for monthly ones. */
+    private fun scheduleLabel(account: com.example.data.local.FinanceAccountEntity): String =
+        when (account.paymentFrequency) {
+            PaymentFrequency.WEEKLY -> CollectionDay.fromDayNumber(account.collectionDayNumber).fullLabel
+            PaymentFrequency.MONTHLY -> "Monthly (date ${DateHelper.formatShortDate(Instalments.firstDue(account)).substringBefore(' ')})"
+        }
+
+    /** e.g. "Weekly x 20" / "Monthly x 5". */
+    private fun planLabel(account: com.example.data.local.FinanceAccountEntity): String =
+        "${account.paymentFrequency.label} x ${account.totalWeeks}"
+
+    private val customerOrder = compareBy<CustomerWithAccounts>(
+        { it.customer.placeArea.lowercase() },
+        { it.customer.customerCode.toLongOrNull() ?: Long.MAX_VALUE },
+        { it.customer.customerCode },
+        { it.customer.fullName.lowercase() }
+    )
 
     fun periodReportCsv(
         customers: List<CustomerWithAccounts>,
@@ -18,7 +36,7 @@ object ReportExporter {
     ): String {
         data class Row(
             val village: String,
-            val customerName: String,
+            val cwa: CustomerWithAccounts,
             val cells: List<String>,
             val dueInPeriod: Long,
             val paidForPeriod: Long,
@@ -50,13 +68,15 @@ object ReportExporter {
                 val village = cwa.customer.placeArea.ifBlank { "-" }
                 Row(
                     village = village,
-                    customerName = cwa.customer.fullName,
+                    cwa = cwa,
                     cells = listOf(
                         village,
+                        cwa.customer.customerCode,
                         cwa.customer.fullName,
                         cwa.customer.phoneNumber,
                         account.accountCode,
-                        CollectionDay.fromDayNumber(account.collectionDayNumber).fullLabel,
+                        planLabel(account),
+                        scheduleLabel(account),
                         DateHelper.formatFullDate(account.startDateEpochDay),
                         account.principalAmount.toString(),
                         account.weeklyAmount.toString(),
@@ -81,7 +101,7 @@ object ReportExporter {
                     remainingAmount = schedule.remainingAmount
                 )
             }
-        }.sortedWith(compareBy({ it.village.lowercase() }, { it.customerName.lowercase() }))
+        }.sortedWith(compareBy(customerOrder) { it.cwa })
 
         val sb = StringBuilder(CSV_BOM)
         sb.appendCsvLine(listOf("WeeklyCollect - $title"))
@@ -90,17 +110,17 @@ object ReportExporter {
         sb.appendLine()
         sb.appendCsvLine(
             listOf(
-                "Village", "Customer", "Phone", "Account", "Collection Day", "Given Date",
-                "Finance Amount", "Weekly Amount", "Weeks Due In Period", "Due In Period",
-                "Paid For Period Weeks", "Pending For Period", "Cash Collected In Period",
-                "Total Paid", "Remaining Amount", "Weeks Paid", "Weeks Remaining",
-                "Overdue Weeks", "Overdue Amount", "Next Due Date", "Status"
+                "Village", "Customer ID", "Customer", "Phone", "Account", "Plan", "Collection Day", "Given Date",
+                "Finance Amount", "Instalment", "Instalments Due In Period", "Due In Period",
+                "Paid For Period Instalments", "Pending For Period", "Cash Collected In Period",
+                "Total Paid", "Remaining Amount", "Instalments Paid", "Instalments Remaining",
+                "Overdue Instalments", "Overdue Amount", "Next Due Date", "Status"
             )
         )
         rows.forEach { sb.appendCsvLine(it.cells) }
         sb.appendCsvLine(
             listOf(
-                "TOTAL", "${rows.size} accounts", "", "", "", "", "", "", "",
+                "TOTAL", "", "${rows.size} accounts", "", "", "", "", "", "", "", "",
                 rows.sumOf { it.dueInPeriod }.toString(),
                 rows.sumOf { it.paidForPeriod }.toString(),
                 rows.sumOf { (it.dueInPeriod - it.paidForPeriod).coerceAtLeast(0L) }.toString(),
@@ -117,7 +137,7 @@ object ReportExporter {
         sb.appendCsvLine(listOf("Village Summary"))
         sb.appendCsvLine(
             listOf(
-                "Village", "Accounts", "Due In Period", "Paid For Period Weeks", "Pending For Period",
+                "Village", "Accounts", "Due In Period", "Paid For Period Instalments", "Pending For Period",
                 "Cash Collected In Period", "Overdue Amount", "Remaining Amount"
             )
         )
@@ -155,19 +175,19 @@ object ReportExporter {
                 if (!account.isActive && schedule.totalPaid == 0L) return@mapNotNull null
                 cwa to schedule
             }
-        }.sortedWith(compareBy({ it.first.customer.placeArea.lowercase() }, { it.first.customer.fullName.lowercase() }))
+        }.sortedWith(compareBy(customerOrder) { it.first })
 
         val maxWeeks = entries.maxOfOrNull { it.second.weeks.size } ?: 0
         val sb = StringBuilder(CSV_BOM)
-        sb.appendCsvLine(listOf("WeeklyCollect - Customer Ledger (week-wise)"))
+        sb.appendCsvLine(listOf("WeeklyCollect - Customer Ledger (instalment-wise)"))
         sb.appendCsvLine(listOf("Generated", DateHelper.formatFullDate(todayEpochDay)))
         sb.appendCsvLine(listOf("Cells", "Due date + Paid / Paid late on date / Part paid / OVERDUE / Due today; blank status = upcoming"))
         sb.appendLine()
         sb.appendCsvLine(
             listOf(
-                "Village", "Customer", "Phone", "Account", "Collection Day", "Given Date",
-                "Finance Amount", "Weekly Amount", "Total Paid", "Balance", "Weeks Paid", "Overdue Weeks", "Overdue Amount"
-            ) + (1..maxWeeks).map { "Wk $it" }
+                "Village", "Customer ID", "Customer", "Phone", "Account", "Plan", "Collection Day", "Given Date",
+                "Finance Amount", "Instalment", "Total Paid", "Balance", "Instalments Paid", "Overdue Instalments", "Overdue Amount"
+            ) + (1..maxWeeks).map { "#$it" }
         )
         entries.forEach { (cwa, schedule) ->
             val account = schedule.account
@@ -175,10 +195,12 @@ object ReportExporter {
             sb.appendCsvLine(
                 listOf(
                     cwa.customer.placeArea.ifBlank { "-" },
+                    cwa.customer.customerCode,
                     cwa.customer.fullName,
                     cwa.customer.phoneNumber,
                     account.accountCode,
-                    CollectionDay.fromDayNumber(account.collectionDayNumber).fullLabel,
+                    planLabel(account),
+                    scheduleLabel(account),
                     DateHelper.formatFullDate(account.startDateEpochDay),
                     account.principalAmount.toString(),
                     account.weeklyAmount.toString(),
@@ -192,7 +214,7 @@ object ReportExporter {
         }
         sb.appendCsvLine(
             listOf(
-                "TOTAL", "${entries.size} accounts", "", "", "", "",
+                "TOTAL", "", "${entries.size} accounts", "", "", "", "", "",
                 entries.sumOf { it.second.account.principalAmount }.toString(),
                 entries.sumOf { it.second.account.weeklyAmount }.toString(),
                 entries.sumOf { it.second.totalPaid }.toString(),
@@ -229,6 +251,7 @@ object ReportExporter {
         val c = cwa.customer
         val sb = StringBuilder(CSV_BOM)
         sb.appendCsvLine(listOf("WeeklyCollect - Customer Sheet"))
+        sb.appendCsvLine(listOf("Customer ID", c.customerCode))
         sb.appendCsvLine(listOf("Customer", c.fullName))
         sb.appendCsvLine(listOf("Village", c.placeArea))
         sb.appendCsvLine(listOf("Phone", c.phoneNumber))
@@ -240,16 +263,18 @@ object ReportExporter {
             sb.appendCsvLine(listOf("Account", "${account.accountCode} (${account.label})"))
             sb.appendCsvLine(listOf("Finance Amount", account.principalAmount.toString()))
             sb.appendCsvLine(listOf("Given Date", DateHelper.formatFullDate(account.startDateEpochDay)))
-            sb.appendCsvLine(listOf("Collection Day", CollectionDay.fromDayNumber(account.collectionDayNumber).fullLabel))
-            sb.appendCsvLine(listOf("Weekly Amount", account.weeklyAmount.toString()))
-            sb.appendCsvLine(listOf("Total Weeks", account.totalWeeks.toString()))
+            sb.appendCsvLine(listOf("Plan", planLabel(account)))
+            sb.appendCsvLine(listOf("Collection Day", scheduleLabel(account)))
+            sb.appendCsvLine(listOf("Instalment", account.weeklyAmount.toString()))
+            sb.appendCsvLine(listOf("Total ${account.paymentFrequency.units.replaceFirstChar { it.uppercase() }}", account.totalWeeks.toString()))
             sb.appendCsvLine(listOf("Total Paid", schedule.totalPaid.toString()))
             sb.appendCsvLine(listOf("Balance", schedule.remainingAmount.toString()))
-            sb.appendCsvLine(listOf("Weeks Paid", "${schedule.weeksFullyPaid}/${account.totalWeeks}"))
-            sb.appendCsvLine(listOf("Overdue", "${schedule.overdueWeeks.size} week(s) = ${schedule.overdueAmount}"))
+            val unit = account.paymentFrequency.unit
+            sb.appendCsvLine(listOf("${unit.replaceFirstChar { it.uppercase() }}s Paid", "${schedule.weeksFullyPaid}/${account.totalWeeks}"))
+            sb.appendCsvLine(listOf("Overdue", "${schedule.overdueWeeks.size} $unit(s) = ${schedule.overdueAmount}"))
             sb.appendLine()
             sb.appendCsvLine(
-                listOf("Week", "Due Date", "Amount Due", "Paid Amount", "Paid On", "Timing", "Status", "Balance After")
+                listOf(unit.replaceFirstChar { it.uppercase() }, "Due Date", "Amount Due", "Paid Amount", "Paid On", "Timing", "Status", "Balance After")
             )
             var cumulativePaid = 0L
             schedule.weeks.forEach { w ->
@@ -262,7 +287,7 @@ object ReportExporter {
                 }
                 sb.appendCsvLine(
                     listOf(
-                        "Wk ${w.weekNumber}",
+                        "${account.paymentFrequency.prefix} ${w.weekNumber}",
                         DateHelper.formatFullDate(w.dueEpochDay),
                         w.amountDue.toString(),
                         w.paidAmount.toString(),
@@ -288,6 +313,7 @@ object ReportExporter {
         val inr = FinanceCalculator::formatInr
         return buildString {
             appendLine("*WeeklyCollect - Payment Statement*")
+            if (c.customerCode.isNotBlank()) appendLine("Customer ID: ${c.customerCode}")
             appendLine("Name: ${c.fullName}")
             if (c.placeArea.isNotBlank()) appendLine("Village: ${c.placeArea}")
             appendLine("Date: ${DateHelper.formatFullDate(todayEpochDay)}")
@@ -299,16 +325,23 @@ object ReportExporter {
                 appendLine()
                 appendLine("*${account.accountCode}* (${account.label})")
                 appendLine("Finance: ${inr(account.principalAmount)} given ${DateHelper.formatFullDate(account.startDateEpochDay)}")
-                appendLine("Weekly: ${inr(account.weeklyAmount)} every ${day.fullLabel} (${account.totalWeeks} weeks)")
-                appendLine("Paid: ${inr(schedule.totalPaid)} (${schedule.weeksFullyPaid} weeks)")
-                appendLine("Balance: ${inr(schedule.remainingAmount)} (${schedule.weeksRemaining} weeks)")
+                val freq = account.paymentFrequency
+                val p = freq.prefix
+                when (freq) {
+                    PaymentFrequency.WEEKLY ->
+                        appendLine("Weekly: ${inr(account.weeklyAmount)} every ${day.fullLabel} (${account.totalWeeks} weeks)")
+                    PaymentFrequency.MONTHLY ->
+                        appendLine("Monthly: ${inr(account.weeklyAmount)} on date ${DateHelper.formatShortDate(Instalments.firstDue(account)).substringBefore(' ')} every month (${account.totalWeeks} months)")
+                }
+                appendLine("Paid: ${inr(schedule.totalPaid)} (${schedule.weeksFullyPaid} ${freq.units})")
+                appendLine("Balance: ${inr(schedule.remainingAmount)} (${schedule.weeksRemaining} ${freq.units})")
                 if (schedule.overdueWeeks.isNotEmpty()) {
-                    appendLine("Overdue: ${schedule.overdueWeeks.size} week(s) = ${inr(schedule.overdueAmount)}")
+                    appendLine("Overdue: ${schedule.overdueWeeks.size} ${freq.unit}(s) = ${inr(schedule.overdueAmount)}")
                 }
 
                 val paidWeeks = schedule.weeks.filter { it.paidAmount > 0L }
                 if (paidWeeks.isNotEmpty()) {
-                    appendLine("Paid weeks:")
+                    appendLine("Paid ${freq.units}:")
                     paidWeeks.forEach { w ->
                         val paidOn = w.lastPaidOn?.let { DateHelper.formatShortDate(it) } ?: "-"
                         val timing = when {
@@ -318,7 +351,7 @@ object ReportExporter {
                         }
                         val amount = if (w.state == WeekState.PAID) inr(w.paidAmount)
                         else "${inr(w.paidAmount)} of ${inr(w.amountDue)}"
-                        appendLine("  Wk ${w.weekNumber} ${DateHelper.formatShortDate(w.dueEpochDay)} - $amount paid on $paidOn$timing")
+                        appendLine("  $p ${w.weekNumber} ${DateHelper.formatShortDate(w.dueEpochDay)} - $amount paid on $paidOn$timing")
                     }
                 }
 
@@ -328,10 +361,10 @@ object ReportExporter {
                 if (unpaid.isNotEmpty()) {
                     appendLine("To pay:")
                     (overdue + upcoming.take(upcomingWeeksToShow)).forEach { w ->
-                        appendLine("  Wk ${w.weekNumber} ${day.shortLabel} ${DateHelper.formatShortDate(w.dueEpochDay)} - ${inr(w.remaining)} (${w.state.label})")
+                        appendLine("  $p ${w.weekNumber} ${DateHelper.formatDayHeaderDate(w.dueEpochDay)} - ${inr(w.remaining)} (${w.state.label})")
                     }
                     val more = upcoming.size - upcomingWeeksToShow
-                    if (more > 0) appendLine("  ...and $more more week(s)")
+                    if (more > 0) appendLine("  ...and $more more ${freq.unit}(s)")
                 }
             }
             appendLine()

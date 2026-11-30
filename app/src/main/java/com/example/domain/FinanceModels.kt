@@ -281,7 +281,9 @@ data class CustomerWithAccounts(
     val totalPrincipal: Long,
     val totalWeeklyDue: Long,
     val totalCollected: Long,
-    val schedules: Map<Long, AccountSchedule> = emptyMap()
+    val schedules: Map<Long, AccountSchedule> = emptyMap(),
+    /** e.g. "₹600/wk + ₹2,400/mo" across active accounts. */
+    val instalmentSummary: String = ""
 )
 
 data class PaymentWithContext(
@@ -320,7 +322,9 @@ data class DashboardSummary(
     val todayMethodBreakdown: List<MethodBreakdown> = emptyList(),
     /** Active accounts whose given date is in the future (planned disbursements). */
     val plannedDisbursements: List<PlannedDisbursement> = emptyList(),
-    val plannedTotal: Long = 0L
+    val plannedTotal: Long = 0L,
+    val weeklyInstalmentTotal: Long = 0L,
+    val monthlyInstalmentTotal: Long = 0L
 )
 
 data class PlannedDisbursement(

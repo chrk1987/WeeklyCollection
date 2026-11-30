@@ -389,13 +389,17 @@ fun WeeklyCollectApp(
             defaultWeeks = uiState.agentProfile.defaultWeeks,
             defaultMethod = PaymentMethod.fromLabel(uiState.agentProfile.defaultPaymentMethod),
             initialGivenEpochDay = planGivenEpochDay,
+            existingCustomerCodes = uiState.customers.mapNotNull { it.customer.customerCode.takeIf(String::isNotBlank) }.toSet(),
             onDismiss = {
                 showCustomerSheet = false
                 planGivenEpochDay = null
             },
-            onSave = { first, last, phone, aadhaar, place, initialPrincipal, initialLabel, initialDay, initialWeeks, initialActiveDate, weeksPaid, autoMethod ->
+            onSave = { code, first, last, phone, aadhaar, place, initialPrincipal, initialLabel, initialDay, initialWeeks, initialActiveDate, weeksPaid, autoMethod, frequency, instalment ->
                 viewModel.saveCustomer(
                     existingCustomer = editingCustomer,
+                    customerCode = code,
+                    initialFrequency = frequency,
+                    initialInstalment = instalment,
                     firstName = first,
                     lastName = last,
                     phoneNumber = phone,
@@ -427,8 +431,10 @@ fun WeeklyCollectApp(
                 accountSheetCustomer = null
                 planGivenEpochDay = null
             },
-            onSave = { label, principal, day, totalWeeks, activeDateEpochDay, isActive, weeksPaid, autoMethod ->
+            onSave = { label, principal, day, totalWeeks, activeDateEpochDay, isActive, weeksPaid, autoMethod, frequency, instalment ->
                 viewModel.saveFinanceAccount(
+                    frequency = frequency,
+                    instalmentAmount = instalment,
                     existingAccount = editingAccount,
                     customerId = targetCustomer.id,
                     label = label,

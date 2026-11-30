@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.ui.components.CustomerIdPill
+import com.example.ui.theme.DualBlueBorder
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -112,6 +114,7 @@ fun CustomersScreen(
                 c.firstName.lowercase().contains(query) ||
                     c.lastName.lowercase().contains(query) ||
                     c.fullName.lowercase().contains(query) ||
+                    c.customerCode.lowercase().contains(query) ||
                     c.placeArea.lowercase().contains(query) ||
                     c.phoneNumber.contains(query) ||
                     c.aadhaarNumber.contains(query) ||
@@ -409,8 +412,10 @@ private fun CustomerListCard(
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f, fill = false)
                     )
+                    CustomerIdPill(code = customer.customerCode, modifier = Modifier.padding(start = 6.dp))
+                    Spacer(modifier = Modifier.weight(1f))
                     Row {
                         IconButton(
                             onClick = onEdit,
@@ -563,7 +568,7 @@ private fun CustomerListCard(
                             color = DualBlueText
                         )
                         Text(
-                            text = "• ${FinanceCalculator.formatInr(item.totalWeeklyDue)}/wk",
+                            text = "• ${item.instalmentSummary}",
                             style = MaterialTheme.typography.labelMedium,
                             color = DualEmeraldText,
                             fontWeight = FontWeight.Bold,

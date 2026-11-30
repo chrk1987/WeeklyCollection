@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import com.example.domain.paymentFrequency
+import com.example.domain.PaymentFrequency
+import com.example.domain.Instalments
 import com.example.domain.WeekState
 import com.example.domain.InstalmentSchedule
 import androidx.compose.foundation.BorderStroke
@@ -127,8 +130,10 @@ fun CustomerFormSheet(
     defaultWeeks: Int,
     defaultMethod: PaymentMethod,
     initialGivenEpochDay: Long? = null,
+    existingCustomerCodes: Set<String> = emptySet(),
     onDismiss: () -> Unit,
     onSave: (
+        customerCode: String,
         firstName: String,
         lastName: String,
         phone: String,
@@ -140,13 +145,16 @@ fun CustomerFormSheet(
         initialWeeks: Int,
         initialActiveDateEpochDay: Long,
         weeksAlreadyPaid: Int,
-        autoPaymentMethod: PaymentMethod
+        autoPaymentMethod: PaymentMethod,
+        initialFrequency: PaymentFrequency,
+        initialInstalment: Long
     ) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
         confirmValueChange = { it != SheetValue.Hidden }
     )
+    var customerCode by remember(existingCustomer) { mutableStateOf(existingCustomer?.customerCode ?: "") }
     var firstName by remember(existingCustomer) { mutableStateOf(existingCustomer?.firstName ?: "") }
     var lastName by remember(existingCustomer) { mutableStateOf(existingCustomer?.lastName ?: "") }
     var phone by remember(existingCustomer) { mutableStateOf(existingCustomer?.phoneNumber ?: "") }
@@ -163,6 +171,10 @@ fun CustomerFormSheet(
     var autoPaymentMethod by remember { mutableStateOf(defaultMethod) }
     var showActiveDatePicker by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    val loanTerms = rememberLoanTermsState(null)
+    val otherCustomerCodes = remember(existingCustomerCodes, existingCustomer) {
+        existingCustomerCodes - (existingCustomer?.customerCode ?: "")
+    }
 
     if (showActiveDatePicker) {
         val pickerState = rememberDatePickerState(
@@ -233,6 +245,36 @@ fun CustomerFormSheet(
                     Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextMuted)
                 }
             }
+
+            val codeTaken = customerCode.isNotBlank() && customerCode.trim() in otherCustomerCodes
+            OutlinedTextField(
+                value = customerCode,
+                onValueChange = { input ->
+                    customerCode = input.filter { it.isLetterOrDigit() || it == '-' || it == '/' }.take(12).uppercase()
+                    errorMessage = null
+                },
+                label = { Text("Customer ID * (as in your book)", maxLines = 1, softWrap = false) },
+                supportingText = {
+                    Text(
+                        text = when {
+                            codeTaken -> "ID $customerCode is already used by another customer"
+                            otherCustomerCodes.isNotEmpty() ->
+                                "Last IDs: ${otherCustomerCodes.sortedWith(compareBy({ it.length }, { it })).takeLast(3).joinToString(", ")}"
+                            else -> "e.g. 201"
+                        },
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                },
+                isError = codeTaken || (errorMessage != null && customerCode.isBlank()),
+                singleLine = true,
+                colors = darkFieldColors(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, capitalization = KeyboardCapitalization.Characters),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("customer_code_input"),
+                shape = RoundedCornerShape(12.dp)
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -393,7 +435,8 @@ fun CustomerFormSheet(
 
                         if (createInitialAccount) {
                             val principal = principalText.toLongOrNull() ?: 0L
-                            val weekly = FinanceCalculator.calculateWeeklyPayment(principal)
+                            val weekly = loanTerms.instalmentFor(principal)
+                            val frequency = loanTerms.frequency
 
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -440,10 +483,12 @@ fun CustomerFormSheet(
                                 shape = RoundedCornerShape(12.dp)
                             )
 
+                            LoanTermsSection(state = loanTerms, principal = principal)
+
                             val todayEpoch = DateHelper.todayEpochDay()
-                            val calculatedWeek = DateHelper.instalmentWeekNumber(
-                                activeDateEpochDay, selectedDay.dayNumber, defaultWeeks, todayEpoch
-                            )
+                            val calculatedWeek = Instalments.dueCountThrough(
+                                activeDateEpochDay, selectedDay.dayNumber, frequency, loanTerms.instalments, todayEpoch
+                            ).coerceAtLeast(1)
 
                             Text(
                                 text = "Given Date",
@@ -468,7 +513,8 @@ fun CustomerFormSheet(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = "Given ${DateHelper.formatFullDate(activeDateEpochDay)} • Week $calculatedWeek/$defaultWeeks (${selectedDay.shortLabel})",
+                                    text = "Given ${DateHelper.formatFullDate(activeDateEpochDay)} • ${frequency.unit.replaceFirstChar { it.uppercase() }} $calculatedWeek/${loanTerms.instalments}" +
+                                        if (frequency == PaymentFrequency.WEEKLY) " (${selectedDay.shortLabel})" else "",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = TextSecondary,
                                     fontWeight = FontWeight.Medium,
@@ -479,6 +525,13 @@ fun CustomerFormSheet(
                                 )
                             }
 
+                            if (frequency == PaymentFrequency.MONTHLY) {
+                                Text(
+                                    text = "Monthly due: ${DateHelper.formatDayHeaderDate(Instalments.dueDate(activeDateEpochDay, selectedDay.dayNumber, frequency, 0))}, then the same date every month",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = DualBlueText
+                                )
+                            } else {
                             Text(
                                 text = "Collection Day",
                                 style = MaterialTheme.typography.labelMedium,
@@ -502,12 +555,14 @@ fun CustomerFormSheet(
                                     )
                                 }
                             }
+                            }
 
                             WeeksAlreadyPaidSection(
                                 givenEpochDay = activeDateEpochDay,
                                 collectionDay = selectedDay,
-                                totalWeeks = defaultWeeks,
+                                totalWeeks = loanTerms.instalments,
                                 weeklyAmount = weekly,
+                                frequency = frequency,
                                 enabled = autoCreatePayments,
                                 onEnabledChange = { autoCreatePayments = it },
                                 weeksPaid = weeksPaid,
@@ -516,44 +571,6 @@ fun CustomerFormSheet(
                                 onMethodChange = { autoPaymentMethod = it },
                                 switchTestTag = "customer_auto_create_switch"
                             )
-
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = DualEmeraldSoft,
-                                border = BorderStroke(1.dp, DualEmeraldBorder),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "Weekly Collection",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = DualEmeraldText,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                        CurrencyText(
-                                            text = "${FinanceCalculator.formatInr(weekly)} / wk",
-                                            color = DualEmeraldText
-                                        )
-                                    }
-                                    Text(
-                                        text = "${FinanceCalculator.formatInr(principal)} × ₹600 ÷ ₹10,000 = ${FinanceCalculator.formatInr(weekly)} / wk",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = TextSecondary,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
                         }
                     }
                 }
@@ -570,6 +587,10 @@ fun CustomerFormSheet(
             Button(
                 onClick = {
                     when {
+                        customerCode.isBlank() ->
+                            errorMessage = "Please enter the Customer ID (as written in your book)."
+                        customerCode.trim() in otherCustomerCodes ->
+                            errorMessage = "Customer ID $customerCode is already used. Enter a different ID."
                         firstName.isBlank() || lastName.isBlank() ->
                             errorMessage = "Please enter first and last name."
                         phone.length < 10 ->
@@ -580,8 +601,12 @@ fun CustomerFormSheet(
                             errorMessage = "Please enter the customer's place or area."
                         createInitialAccount && (principalText.toLongOrNull() ?: 0L) < 1000L ->
                             errorMessage = "Please enter a finance amount of at least ₹1,000."
+                        createInitialAccount && existingCustomer == null &&
+                            (loanTerms.instalmentFor(principalText.toLongOrNull() ?: 0L) <= 0L || loanTerms.instalments <= 0) ->
+                            errorMessage = "Please enter the instalment amount and number of ${loanTerms.frequency.units}."
                         else -> {
                             onSave(
+                                customerCode.trim(),
                                 firstName,
                                 lastName,
                                 phone,
@@ -590,10 +615,12 @@ fun CustomerFormSheet(
                                 if (existingCustomer == null && createInitialAccount) principalText.toLongOrNull() else null,
                                 accountLabel,
                                 selectedDay,
-                                defaultWeeks,
+                                loanTerms.instalments,
                                 activeDateEpochDay,
                                 if (autoCreatePayments) weeksPaid else 0,
-                                autoPaymentMethod
+                                autoPaymentMethod,
+                                loanTerms.frequency,
+                                loanTerms.instalmentFor(principalText.toLongOrNull() ?: 0L)
                             )
                         }
                     }
@@ -638,7 +665,9 @@ fun FinanceAccountFormSheet(
         activeDateEpochDay: Long,
         isActive: Boolean,
         weeksAlreadyPaid: Int,
-        autoPaymentMethod: PaymentMethod
+        autoPaymentMethod: PaymentMethod,
+        frequency: PaymentFrequency,
+        instalmentAmount: Long
     ) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(
@@ -660,9 +689,7 @@ fun FinanceAccountFormSheet(
                 ?: DateHelper.collectionDayForEpochDay(activeDateEpochDay)
         )
     }
-    var totalWeeks by remember(existingAccount) {
-        mutableIntStateOf(existingAccount?.totalWeeks ?: defaultWeeks)
-    }
+    val loanTerms = rememberLoanTermsState(existingAccount)
     var isActive by remember(existingAccount) {
         mutableStateOf(existingAccount?.isActive ?: true)
     }
@@ -675,11 +702,13 @@ fun FinanceAccountFormSheet(
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     val principal = principalText.toLongOrNull() ?: 0L
-    val calculatedWeekly = FinanceCalculator.calculateWeeklyPayment(principal)
+    val calculatedWeekly = loanTerms.instalmentFor(principal)
+    val frequency = loanTerms.frequency
+    val totalWeeks = loanTerms.instalments
     val todayEpoch = DateHelper.todayEpochDay()
-    val calculatedWeek = DateHelper.instalmentWeekNumber(
-        activeDateEpochDay, selectedDay.dayNumber, totalWeeks, todayEpoch
-    )
+    val calculatedWeek = Instalments.dueCountThrough(
+        activeDateEpochDay, selectedDay.dayNumber, frequency, totalWeeks, todayEpoch
+    ).coerceAtLeast(1)
 
     if (showActiveDatePicker) {
         val pickerState = rememberDatePickerState(
@@ -809,45 +838,7 @@ fun FinanceAccountFormSheet(
                 shape = RoundedCornerShape(12.dp)
             )
 
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = DualEmeraldSoft,
-                border = BorderStroke(1.dp, DualEmeraldBorder)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Auto Weekly Payment",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = DualEmeraldText,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                        CurrencyText(
-                            text = "${FinanceCalculator.formatInr(calculatedWeekly)} / week",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = DualEmeraldText
-                        )
-                    }
-                    Text(
-                        text = "${FinanceCalculator.formatInr(principal)} × ₹600 ÷ ₹10,000 • Total ${FinanceCalculator.formatInr(calculatedWeekly * totalWeeks)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
+            LoanTermsSection(state = loanTerms, principal = principal)
 
             Text(
                 text = "Given Date",
@@ -888,7 +879,9 @@ fun FinanceAccountFormSheet(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Day: ${selectedDay.fullLabel}",
+                            text = if (frequency == PaymentFrequency.MONTHLY) {
+                                "Due ${DateHelper.formatShortDate(Instalments.dueDate(activeDateEpochDay, selectedDay.dayNumber, frequency, 0))}, then same date monthly"
+                            } else "Day: ${selectedDay.fullLabel}",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextMuted,
                             maxLines = 1,
@@ -901,7 +894,7 @@ fun FinanceAccountFormSheet(
                         border = BorderStroke(1.dp, DualBlueBorder)
                     ) {
                         Text(
-                            text = "Week $calculatedWeek/$totalWeeks",
+                            text = "${frequency.unit.replaceFirstChar { it.uppercase() }} $calculatedWeek/$totalWeeks",
                             style = MaterialTheme.typography.labelSmall,
                             color = DualBlueText,
                             fontWeight = FontWeight.Bold,
@@ -913,45 +906,29 @@ fun FinanceAccountFormSheet(
                 }
             }
 
-            Text(
-                text = "Collection Day (Weekly Agenda)",
-                style = MaterialTheme.typography.labelMedium,
-                color = DualBlueText,
-                maxLines = 1,
-                softWrap = false
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                CollectionDay.entries.forEach { day ->
-                    FilterChip(
-                        selected = selectedDay == day,
-                        onClick = { selectedDay = day },
-                        label = { Text(day.shortLabel, maxLines = 1, softWrap = false) },
-                        colors = blueFilterChipColors(),
-                        modifier = Modifier.testTag("account_day_chip_${day.shortLabel.lowercase()}")
-                    )
-                }
-            }
-
-            Text(
-                text = "Duration (Weeks)",
-                style = MaterialTheme.typography.labelMedium,
-                color = DualBlueText,
-                maxLines = 1,
-                softWrap = false
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(16, 20, 24, 30).forEach { wks ->
-                    FilterChip(
-                        selected = totalWeeks == wks,
-                        onClick = { totalWeeks = wks },
-                        label = { Text("$wks wks", maxLines = 1, softWrap = false) },
-                        colors = blueFilterChipColors()
-                    )
+            if (frequency == PaymentFrequency.WEEKLY) {
+                Text(
+                    text = "Collection Day (Weekly Agenda)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = DualBlueText,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    CollectionDay.entries.forEach { day ->
+                        FilterChip(
+                            selected = selectedDay == day,
+                            onClick = { selectedDay = day },
+                            label = { Text(day.shortLabel, maxLines = 1, softWrap = false) },
+                            colors = blueFilterChipColors(),
+                            modifier = Modifier.testTag("account_day_chip_${day.shortLabel.lowercase()}")
+                        )
+                    }
                 }
             }
 
@@ -1004,6 +981,7 @@ fun FinanceAccountFormSheet(
                 collectionDay = selectedDay,
                 totalWeeks = totalWeeks,
                 weeklyAmount = calculatedWeekly,
+                frequency = frequency,
                 enabled = autoCreateWeeklyPayments,
                 onEnabledChange = { autoCreateWeeklyPayments = it },
                 weeksPaid = weeksPaid,
@@ -1025,6 +1003,8 @@ fun FinanceAccountFormSheet(
                 onClick = {
                     if (principal < 1000L) {
                         errorMessage = "Enter a valid finance amount (at least ₹1,000)."
+                    } else if (calculatedWeekly <= 0L || totalWeeks <= 0) {
+                        errorMessage = "Enter the instalment amount and number of ${frequency.units}."
                     } else {
                         onSave(
                             label,
@@ -1034,7 +1014,9 @@ fun FinanceAccountFormSheet(
                             activeDateEpochDay,
                             isActive,
                             if (autoCreateWeeklyPayments) weeksPaid else 0,
-                            autoPaymentMethod
+                            autoPaymentMethod,
+                            frequency,
+                            calculatedWeekly
                         )
                     }
                 },
@@ -1257,14 +1239,14 @@ fun CollectPaymentSheet(
                                 text = {
                                     Column {
                                         Text(
-                                            text = item.customer.fullName,
+                                            text = item.customer.displayName,
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
                                             softWrap = false,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = "${item.customer.placeArea} • ${FinanceCalculator.formatInr(item.totalWeeklyDue)}/wk",
+                                            text = "${item.customer.placeArea} • ${item.instalmentSummary}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = TextMuted,
                                             maxLines = 1,
@@ -1392,7 +1374,7 @@ fun CollectPaymentSheet(
                             paymentEpochDay = selectedDateEpoch
                         )
                         Text(
-                            text = "Clears: " + InstalmentSchedule.describeCleared(cleared, selectedDateEpoch, weekly),
+                            text = "Clears: " + InstalmentSchedule.describeCleared(cleared, selectedDateEpoch, weekly, selectedAccount.paymentFrequency.prefix),
                             style = MaterialTheme.typography.labelMedium,
                             color = DualEmeraldText,
                             fontWeight = FontWeight.SemiBold,

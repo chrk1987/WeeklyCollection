@@ -221,11 +221,12 @@ class ExampleRobolectricTest {
         assertEquals(CollectionDay.FRIDAY.dayNumber, acct2.collectionDayNumber)
         assertNotEquals(acct1.accountCode, acct2.accountCode)
 
-        // Edit first account: upgrade to ₹30,000 (₹1,800/wk) and move to Wednesday
+        // Edit first account: upgrade to ₹30,000 (₹1,800/wk from the chosen plan) and move to Wednesday
         repository.saveAccount(
             acct1.copy(
                 label = "Main Store Upgrade",
                 principalAmount = 30_000L,
+                weeklyAmount = 1_800L,
                 collectionDayNumber = CollectionDay.WEDNESDAY.dayNumber,
                 totalWeeks = 30,
                 isActive = false
@@ -634,7 +635,7 @@ class ExampleRobolectricTest {
     fun doublePaymentOnTuesday_clearsLateWeekAndNextWeek_andFeedsReports() {
         val wed4 = java.time.LocalDate.of(2025, 6, 4).toEpochDay()
         val tue24 = wed4 + 20L
-        val customer = CustomerEntity(id = 1L, firstName = "Ravi", lastName = "K", phoneNumber = "9000000004", aadhaarNumber = "", placeArea = "Anna Colony")
+        val customer = CustomerEntity(id = 1L, firstName = "Ravi", lastName = "K", phoneNumber = "9000000004", aadhaarNumber = "", placeArea = "Anna Colony", customerCode = "201")
         val account = FinanceAccountEntity(
             id = 1L, customerId = 1L, accountCode = "WC-1", label = "Shop",
             principalAmount = 10_000L, weeklyAmount = 600L,
@@ -664,20 +665,21 @@ class ExampleRobolectricTest {
 
         val cwa = metrics.customersWithAccounts.single()
         val csv = com.example.domain.ReportExporter.periodReportCsv(listOf(cwa), "Weekly Report", tue24 - 1L, tue24 + 5L, tue24)
-        assertTrue(csv.contains("Anna Colony,Ravi K,9000000004,WC-1,Wednesday"))
+        assertTrue(csv.contains("Anna Colony,201,Ravi K,9000000004,WC-1,Weekly x 20,Wednesday"))
         assertTrue(csv.contains("Village Summary"))
 
         val text = com.example.domain.ReportExporter.customerStatementText(cwa, "Agent", tue24)
+        assertTrue(text.contains("Customer ID: 201"))
         assertTrue(text.contains("Village: Anna Colony"))
         assertTrue(text.contains("(late)"))
         assertTrue(text.contains("(advance)"))
         assertTrue(text.contains("Balance: ₹9,600 (16 weeks)"))
 
         val ledger = com.example.domain.ReportExporter.customerLedgerCsv(listOf(cwa), tue24)
-        val ledgerRow = ledger.lines().first { it.startsWith("Anna Colony,Ravi K") }
+        val ledgerRow = ledger.lines().first { it.startsWith("Anna Colony,201,Ravi K") }
         assertTrue(ledgerRow.contains("18 Jun Paid late 24 Jun"))
         assertTrue(ledgerRow.contains("25 Jun Paid early 24 Jun"))
-        assertTrue(ledger.contains("Wk 20"))
+        assertTrue(ledger.contains("#20"))
 
         val sheet = com.example.domain.ReportExporter.customerSheetCsv(cwa, tue24)
         assertTrue(sheet.lines().any { it.startsWith("Wk 3,18 Jun 2025,600,600,24 Jun 2025,Late,Paid,10200") })
@@ -734,5 +736,65 @@ class ExampleRobolectricTest {
         assertEquals(wed4, DateHelper.firstDueEpochDay(wed4 - 1L, wed))       // given Tue -> next day (Wed)
         assertEquals(0, DateHelper.dueWeeksThrough(wed4, wed, 20, wed4))      // nothing due on given day
         assertEquals(wed4 + 7L + 19 * 7L, DateHelper.lastDueEpochDay(wed4, wed, 20))
+    }
+
+    @Test
+    fun loanPlans_scaleInstalmentWithAmount() {
+        val plans = com.example.domain.LoanPlan.PRESETS.associateBy { it.id }
+        assertEquals(600L, plans.getValue("W20").instalmentFor(10_000L))
+        assertEquals(500L, plans.getValue("W25").instalmentFor(10_000L))
+        assertEquals(1_000L, plans.getValue("W25").instalmentFor(20_000L))
+        assertEquals(300L, plans.getValue("W21").instalmentFor(5_000L))
+        assertEquals(6_000L, plans.getValue("M5").instalmentFor(25_000L))
+        assertEquals(2_400L, plans.getValue("M5").instalmentFor(10_000L))
+        assertEquals(
+            "M5",
+            com.example.domain.LoanPlan.matching(com.example.domain.PaymentFrequency.MONTHLY, 5, 25_000L, 6_000L)?.id
+        )
+    }
+
+    @Test
+    fun monthlyLoan_dueSameDateEachMonth_inAgendaScheduleAndReports() {
+        val jan5 = java.time.LocalDate.of(2026, 1, 5).toEpochDay()
+        val feb5 = java.time.LocalDate.of(2026, 2, 5).toEpochDay()
+        val customer = CustomerEntity(id = 1L, firstName = "M", lastName = "Loan", phoneNumber = "9000000006", aadhaarNumber = "", placeArea = "Town", customerCode = "305")
+        val account = FinanceAccountEntity(
+            id = 1L, customerId = 1L, accountCode = "WC-1", label = "Monthly",
+            principalAmount = 25_000L, weeklyAmount = 6_000L,
+            collectionDayNumber = DateHelper.collectionDayForEpochDay(jan5).dayNumber,
+            totalWeeks = 5, startDateEpochDay = jan5, frequency = "MONTHLY"
+        )
+        // Dues: 5 Feb, 5 Mar, 5 Apr, 5 May, 5 Jun (never on the given day)
+        val dues = (0 until 5).map { com.example.domain.Instalments.dueDate(account, it) }
+        assertEquals(
+            listOf(2, 3, 4, 5, 6).map { java.time.LocalDate.of(2026, it, 5).toEpochDay() },
+            dues
+        )
+        // Month-end clamp: given 31 Jan -> 28 Feb, 31 Mar
+        val jan31 = java.time.LocalDate.of(2026, 1, 31).toEpochDay()
+        assertEquals(java.time.LocalDate.of(2026, 2, 28).toEpochDay(), com.example.domain.Instalments.addMonths(jan31, 1))
+        assertEquals(java.time.LocalDate.of(2026, 3, 31).toEpochDay(), com.example.domain.Instalments.addMonths(jan31, 2))
+
+        // Week of 5 Feb: monthly item appears on that date; other weeks it does not
+        val payments = listOf(PaymentEntity(id = 1L, accountId = 1L, customerId = 1L, amount = 6_000L, paymentDateEpochDay = feb5 + 2L, method = "Cash"))
+        val metrics = DashboardCalculator.calculate(listOf(customer), listOf(account), payments, referenceTodayEpochDay = feb5 + 3L)
+        val item = metrics.agendaItems.single()
+        assertEquals(feb5, item.dueEpochDay)
+        assertEquals(com.example.domain.PaymentStatus.PAID, item.status)
+        assertTrue(item.paidLate)
+        val nextWeek = DashboardCalculator.calculate(listOf(customer), listOf(account), payments, referenceTodayEpochDay = feb5 + 3L, agendaWeekOffset = 1)
+        assertTrue(nextWeek.agendaWeekItems.isEmpty())
+
+        // Monthly expected in February = one instalment
+        val febReport = DashboardCalculator.calculate(listOf(customer), listOf(account), payments, referenceTodayEpochDay = feb5 + 3L).monthlyReport
+        assertEquals(6_000L, febReport.totalExpected)
+
+        val cwa = metrics.customersWithAccounts.single()
+        assertEquals("₹6,000/mo", cwa.instalmentSummary)
+        val text = com.example.domain.ReportExporter.customerStatementText(cwa, "Agent", feb5 + 3L)
+        assertTrue(text.contains("Monthly: ₹6,000 on date 05 every month (5 months)"))
+        assertTrue(text.contains("Mo 1"))
+        val csv = com.example.domain.ReportExporter.periodReportCsv(listOf(cwa), "Monthly", feb5 - 4L, feb5 + 23L, feb5 + 3L)
+        assertTrue(csv.contains("Town,305,M Loan,9000000006,WC-1,Monthly x 5,Monthly (date 05)"))
     }
 }

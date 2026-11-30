@@ -34,10 +34,15 @@ Nearly all tests are Robolectric tests under `app/src/test` with `@Config(sdk = 
 The app has one Activity and one ViewModel, with layers under `com.example`:
 
 - **`data/local`**: Room entities (`customers`, `finance_accounts`, `payments`, `agent_profile` as a single row with `id = 1`), `WeeklyCollectDao`, and the `WeeklyCollectDatabase` singleton.
-  - The DB is at `version = 2` with `exportSchema = false`. Any schema change needs a version bump and a `Migration` added in `getInstance()` (see `MIGRATION_1_2`).
+  - The DB is at `version = 3` with `exportSchema = false`. Any schema change needs a version bump and a `Migration` added in `getInstance()` (see `MIGRATION_1_2`, `MIGRATION_2_3`).
+  - `CustomerEntity.customerCode` is the agent's manual book number (for example "201"). It is required in the form and must be unique (`repository.isCustomerCodeTaken`). `displayName` gives "201 · Name".
+  - Two `FinanceAccountEntity` columns keep their old names even though their meaning has widened:
+    - `weeklyAmount` is the **instalment amount per period**.
+    - `totalWeeks` is the **number of instalments**.
+    - The period is set by `frequency`, which is `"WEEKLY"` or `"MONTHLY"` (see `paymentFrequency`).
   - `SampleDataSeeder` seeds demo data on first launch. The repository guards this with the `KEY_INITIAL_SEED_DONE` pref flag, so if a user deletes everything, the data is not reseeded.
 - **`data/repository/WeeklyCollectRepository`**: the only write path. It enforces business rules on save:
-  - It always recomputes `weeklyAmount` from `principalAmount`.
+  - It stores the instalment chosen in the form's loan plan. It only falls back to ₹600 per ₹10,000 when the instalment is 0.
   - It auto-generates account codes (`WC-<n>`) and receipt numbers (`RCP-<n>`).
   - It rejects payments where `amount <= 0`.
   - `autoCreateWeeklyPaymentsForAccount` backfills missing weekly payments, and `recordWeeksAlreadyPaid` records exactly N paid weeks for a customer who joins mid-loan. Both skip weeks the money received already covers.
@@ -45,6 +50,10 @@ The app has one Activity and one ViewModel, with layers under `com.example`:
 - **`domain`**: pure Kotlin with no Android UI.
   - `FinanceModels.kt` holds the enums (`CollectionDay` with 1 = Mon … 7 = Sun, `PaymentStatus`, `PaymentMethod`) and `FinanceCalculator`. Its core rule is **₹600 weekly per ₹10,000 principal**. It also handles INR lakh-style formatting and Aadhaar/phone formatting and masking.
   - `DateHelper`: all dates are stored as **epoch days (`Long`)** and money as **whole rupees (`Long`)**.
+  - `LoanPlans.kt` defines the loan plans and due dates:
+    - `LoanPlan.PRESETS` are the plan presets: 20 wk @600/10k, 25 wk @500/10k, 21 wk @300/5k, and 5 mo @2400/10k. Each instalment scales with the amount and can be edited (custom terms).
+    - `Instalments.dueDate` is the single source of due dates. Weekly instalments fall on the village day. Monthly instalments fall on the same date each month from the month after the given date, clamped to the month's end.
+    - Monthly dues appear in the Agenda on their date. Agenda, Home and charts group items by `dueEpochDay`, not by `collectionDayNumber`.
   - **Collection model:** an account's `collectionDayNumber` is fixed, because each village is visited on one day.
     - Week N is due on `firstDue + 7*(N-1)`, where `DateHelper.firstDueEpochDay` is the first collection weekday strictly after the given date (nothing is collected on the given day) (`startDateEpochDay`). Changing the given date never changes the collection day.
     - Payments are applied **oldest unpaid week first, regardless of payment date**. A late payment clears the old week, and an extra amount pays future weeks in advance.

@@ -53,13 +53,13 @@ object DashboardCalculator {
             accounts, customerMap, paymentsByAccount, schedules, agendaWeekStart, referenceTodayEpochDay
         )
         val agendaWeekDayCounts = CollectionDay.entries.associateWith { day ->
-            agendaWeekItems.count { it.account.isActive && it.account.collectionDayNumber == day.dayNumber }
+            agendaWeekItems.count { it.account.isActive && it.dueEpochDay == agendaWeekStart + (day.dayNumber - 1) }
         }
 
         // TODAY DASHBOARD
         val todayItems = agendaItems.filter {
             isAccountActiveOnWindow(it.account, weekStart, weekEnd) &&
-                it.account.collectionDayNumber == todayDay.dayNumber
+                it.dueEpochDay == referenceTodayEpochDay
         }
         val todayScheduledCollected = todayItems.sumOf { it.paidThisWeek }
         val todayPayments = validPayments.filter { it.paymentDateEpochDay == referenceTodayEpochDay }
@@ -83,6 +83,8 @@ object DashboardCalculator {
             totalFinanceGiven = givenAccounts.sumOf { it.principalAmount },
             plannedDisbursements = plannedDisbursements,
             plannedTotal = plannedDisbursements.sumOf { it.account.principalAmount },
+            weeklyInstalmentTotal = givenAccounts.filter { it.paymentFrequency == PaymentFrequency.WEEKLY }.sumOf { it.weeklyAmount },
+            monthlyInstalmentTotal = givenAccounts.filter { it.paymentFrequency == PaymentFrequency.MONTHLY }.sumOf { it.weeklyAmount },
             todayExpected = todayItems.sumOf { it.account.weeklyAmount },
             todayCollected = maxOf(todayScheduledCollected, todayPaymentsTotal),
             todayPending = todayItems.sumOf { it.remainingThisWeek },
@@ -104,7 +106,7 @@ object DashboardCalculator {
 
         val dailyChartPoints = CollectionDay.entries.map { day ->
             val dayEpoch = weekStart + (day.dayNumber - 1)
-            val dayAccounts = weeklyActiveItems.filter { it.account.collectionDayNumber == day.dayNumber }
+            val dayAccounts = weeklyActiveItems.filter { it.dueEpochDay == dayEpoch }
             val dayExpected = dayAccounts.sumOf { it.account.weeklyAmount }
             val dayCollected = weekPayments
                 .filter { it.paymentDateEpochDay == dayEpoch }
@@ -161,7 +163,7 @@ object DashboardCalculator {
         }
 
         val dayCounts = CollectionDay.entries.associateWith { day ->
-            agendaItems.count { it.account.isActive && it.account.collectionDayNumber == day.dayNumber }
+            agendaItems.count { it.account.isActive && it.dueEpochDay == weekStart + (day.dayNumber - 1) }
         }
 
         val customerList = customers.map { customer ->
@@ -173,6 +175,10 @@ object DashboardCalculator {
                 payments = custPayments,
                 totalPrincipal = custAccounts.sumOf { it.principalAmount },
                 totalWeeklyDue = custAccounts.filter { it.isActive }.sumOf { it.weeklyAmount },
+                instalmentSummary = instalmentTotalsLabel(
+                    custAccounts.filter { it.isActive && it.paymentFrequency == PaymentFrequency.WEEKLY }.sumOf { it.weeklyAmount },
+                    custAccounts.filter { it.isActive && it.paymentFrequency == PaymentFrequency.MONTHLY }.sumOf { it.weeklyAmount }
+                ),
                 totalCollected = custPayments.sumOf { it.amount },
                 schedules = custAccounts.associate { it.id to schedules.getValue(it.id) }
             )
@@ -190,7 +196,12 @@ object DashboardCalculator {
                 accountWeeklyAmount = account?.weeklyAmount ?: 0L,
                 clearedWeeksLabel = schedules[payment.accountId]
                     ?.clearedByPayment?.get(payment.id)
-                    ?.let { InstalmentSchedule.describeCleared(it, payment.paymentDateEpochDay, account?.weeklyAmount ?: 0L) }
+                    ?.let {
+                        InstalmentSchedule.describeCleared(
+                            it, payment.paymentDateEpochDay, account?.weeklyAmount ?: 0L,
+                            account?.paymentFrequency?.prefix ?: "Wk"
+                        )
+                    }
                     .orEmpty()
             )
         }
@@ -223,25 +234,24 @@ object DashboardCalculator {
         referenceTodayEpochDay: Long
     ): List<AgendaAccountItem> = accounts.mapNotNull { account ->
         val customer = customerMap[account.customerId] ?: return@mapNotNull null
-        val dueEpochDay = weekStart + (account.collectionDayNumber - 1)
-        // Finance not yet given by this week's collection date (planned / first due next week)
-        val firstDue = DateHelper.firstDueEpochDay(account.startDateEpochDay, account.collectionDayNumber)
-        if (firstDue > dueEpochDay) return@mapNotNull null
-        // When browsing other weeks, skip loans whose term had already ended by then
         val currentWeekStart = DateHelper.weekStartOf(referenceTodayEpochDay)
-        val lastDue = firstDue + (account.totalWeeks - 1).coerceAtLeast(0) * 7L
-        if (weekStart != currentWeekStart && dueEpochDay > lastDue) return@mapNotNull null
+        val dueEpochDay = when (account.paymentFrequency) {
+            // Weekly: the fixed village day of this week
+            PaymentFrequency.WEEKLY -> weekStart + (account.collectionDayNumber - 1)
+            // Monthly: only in the week its monthly due date falls in
+            PaymentFrequency.MONTHLY -> Instalments.dueIndexInRange(account, weekStart, weekStart + 6L)
+                ?.let { Instalments.dueDate(account, it) } ?: return@mapNotNull null
+        }
+        // Finance not yet given by this week's collection date (planned / first due later)
+        if (Instalments.firstDue(account) > dueEpochDay) return@mapNotNull null
+        // When browsing other weeks, skip loans whose term had already ended by then
+        if (weekStart != currentWeekStart && dueEpochDay > Instalments.lastDue(account)) return@mapNotNull null
         val acctPayments = paymentsByAccount[account.id].orEmpty()
         // The collection day is fixed (one village per day). Payments are credited to the
         // oldest unpaid week first, whatever date they were actually paid on, so a
         // Wednesday instalment paid on Thursday (or next Tuesday) still clears Wednesday.
         val totalPaidOverall = acctPayments.sumOf { it.amount }
-        val weeksDueThroughThisWeek = DateHelper.dueWeeksThrough(
-            givenEpochDay = account.startDateEpochDay,
-            collectionDayNumber = account.collectionDayNumber,
-            totalWeeks = account.totalWeeks,
-            throughEpochDay = dueEpochDay
-        )
+        val weeksDueThroughThisWeek = Instalments.dueCountThrough(account, dueEpochDay)
         val expectedBeforeThisWeek = (weeksDueThroughThisWeek - 1).coerceAtLeast(0) * account.weeklyAmount
         val hasPriorOverdue = totalPaidOverall < expectedBeforeThisWeek
         val paidThisWeek = (totalPaidOverall - expectedBeforeThisWeek).coerceIn(0L, account.weeklyAmount)
@@ -262,10 +272,7 @@ object DashboardCalculator {
         val weeksPaid = if (account.weeklyAmount > 0) {
             (totalPaidOverall / account.weeklyAmount).toInt().coerceAtMost(account.totalWeeks)
         } else 0
-        val currentWeekNumber = DateHelper.instalmentWeekNumber(
-            account.startDateEpochDay, account.collectionDayNumber, account.totalWeeks,
-            maxOf(referenceTodayEpochDay, dueEpochDay)
-        )
+        val currentWeekNumber = Instalments.instalmentNumber(account, maxOf(referenceTodayEpochDay, dueEpochDay))
 
         AgendaAccountItem(
             account = account,
@@ -379,9 +386,7 @@ object DashboardCalculator {
         windowEnd: Long
     ): Boolean {
         if (!account.isActive) return false
-        val firstDue = DateHelper.firstDueEpochDay(account.startDateEpochDay, account.collectionDayNumber)
-        val lastDue = DateHelper.lastDueEpochDay(account.startDateEpochDay, account.collectionDayNumber, account.totalWeeks)
-        return firstDue <= windowEnd && lastDue >= windowStart
+        return Instalments.firstDue(account) <= windowEnd && Instalments.lastDue(account) >= windowStart
     }
 
     private fun countScheduledOccurrencesInRange(
@@ -391,9 +396,6 @@ object DashboardCalculator {
     ): Long {
         if (!account.isActive || account.totalWeeks <= 0) return 0L
         // Instalment due dates (first due is the collection day after the given date)
-        val firstDue = DateHelper.firstDueEpochDay(account.startDateEpochDay, account.collectionDayNumber)
-        return (0 until account.totalWeeks).count { i ->
-            (firstDue + i * 7L) in rangeStart..rangeEnd
-        }.toLong()
+        return Instalments.dueCountInRange(account, rangeStart, rangeEnd).toLong()
     }
 }

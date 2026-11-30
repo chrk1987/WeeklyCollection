@@ -42,6 +42,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import com.example.data.local.FinanceAccountEntity
+import com.example.ui.theme.DualEmeraldBorder
+import com.example.ui.theme.DualEmeraldSoft
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -52,6 +60,9 @@ import com.example.data.local.CustomerEntity
 import com.example.domain.CollectionDay
 import com.example.domain.DateHelper
 import com.example.domain.FinanceCalculator
+import com.example.domain.Instalments
+import com.example.domain.LoanPlan
+import com.example.domain.PaymentFrequency
 import com.example.domain.PaymentMethod
 import com.example.ui.theme.DarkBorder
 import com.example.ui.theme.DarkSurface
@@ -137,6 +148,7 @@ internal fun WeeksAlreadyPaidSection(
     collectionDay: CollectionDay,
     totalWeeks: Int,
     weeklyAmount: Long,
+    frequency: PaymentFrequency = PaymentFrequency.WEEKLY,
     enabled: Boolean,
     onEnabledChange: (Boolean) -> Unit,
     weeksPaid: Int,
@@ -146,7 +158,8 @@ internal fun WeeksAlreadyPaidSection(
     switchTestTag: String
 ) {
     val todayEpoch = DateHelper.todayEpochDay()
-    val firstDue = DateHelper.firstDueEpochDay(givenEpochDay, collectionDay.dayNumber)
+    val firstDue = Instalments.dueDate(givenEpochDay, collectionDay.dayNumber, frequency, 0)
+    val units = frequency.units
 
     if (givenEpochDay > todayEpoch) {
         Surface(
@@ -185,7 +198,7 @@ internal fun WeeksAlreadyPaidSection(
         return
     }
 
-    val dueSoFar = DateHelper.dueWeeksThrough(givenEpochDay, collectionDay.dayNumber, totalWeeks, todayEpoch)
+    val dueSoFar = Instalments.dueCountThrough(givenEpochDay, collectionDay.dayNumber, frequency, totalWeeks, todayEpoch)
     val effectiveWeeks = weeksPaid.coerceIn(0, dueSoFar)
 
     Surface(
@@ -205,7 +218,7 @@ internal fun WeeksAlreadyPaidSection(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Already paid some weeks?",
+                        text = "Already paid some $units?",
                         style = MaterialTheme.typography.labelLarge,
                         color = TextPrimary,
                         maxLines = 1,
@@ -214,7 +227,7 @@ internal fun WeeksAlreadyPaidSection(
                     )
                     Text(
                         text = if (dueSoFar > 0) {
-                            "$dueSoFar week(s) due so far • 1st on ${DateHelper.formatShortDate(firstDue)}"
+                            "$dueSoFar ${frequency.unit}(s) due so far • 1st on ${DateHelper.formatShortDate(firstDue)}"
                         } else {
                             "First collection ${DateHelper.formatDayHeaderDate(firstDue)}"
                         },
@@ -247,7 +260,7 @@ internal fun WeeksAlreadyPaidSection(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Weeks paid",
+                        text = "${units.replaceFirstChar { it.uppercase() }} paid",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary,
                         modifier = Modifier.weight(1f)
@@ -301,7 +314,7 @@ internal fun WeeksAlreadyPaidSection(
                 )
                 if (unpaid > 0) {
                     Text(
-                        text = "$unpaid due week(s) stay unpaid and show as overdue",
+                        text = "$unpaid due ${frequency.unit}(s) stay unpaid and show as overdue",
                         style = MaterialTheme.typography.bodySmall,
                         color = StatusOverdueText
                     )
@@ -325,6 +338,7 @@ fun PlanFinanceCustomerPicker(
         if (q.isEmpty()) customers
         else customers.filter {
             it.fullName.contains(q, ignoreCase = true) ||
+                it.customerCode.contains(q, ignoreCase = true) ||
                 it.phoneNumber.contains(q) ||
                 it.placeArea.contains(q, ignoreCase = true)
         }
@@ -367,7 +381,7 @@ fun PlanFinanceCustomerPicker(
                                 .clickable { onPick(customer) }
                                 .padding(vertical = 10.dp)
                         ) {
-                            Text(customer.fullName, color = TextPrimary, style = MaterialTheme.typography.bodyLarge)
+                            Text(customer.displayName, color = TextPrimary, style = MaterialTheme.typography.bodyLarge)
                             Text(
                                 "${customer.placeArea} • ${FinanceCalculator.formatPhone(customer.phoneNumber)}",
                                 color = TextMuted,
@@ -384,4 +398,158 @@ fun PlanFinanceCustomerPicker(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
+}
+
+/** Loan terms being edited: a preset plan (instalment scales with amount) or custom terms. */
+class LoanTermsState(
+    planId: String?,
+    frequency: PaymentFrequency,
+    instalments: Int,
+    customInstalment: Long
+) {
+    var planId by mutableStateOf(planId)
+    var frequency by mutableStateOf(frequency)
+    var instalments by mutableIntStateOf(instalments)
+    var customInstalmentText by mutableStateOf(if (customInstalment > 0L) customInstalment.toString() else "")
+
+    val plan: LoanPlan? get() = LoanPlan.PRESETS.firstOrNull { it.id == planId }
+
+    fun instalmentFor(principal: Long): Long =
+        plan?.instalmentFor(principal) ?: (customInstalmentText.toLongOrNull() ?: 0L)
+
+    fun selectPlan(p: LoanPlan) {
+        planId = p.id
+        frequency = p.frequency
+        instalments = p.instalments
+    }
+
+    /** Switch to custom terms, starting from the current values. */
+    fun toCustom(principal: Long) {
+        if (planId != null) {
+            customInstalmentText = instalmentFor(principal).takeIf { it > 0L }?.toString().orEmpty()
+            planId = null
+        }
+    }
+}
+
+@Composable
+fun rememberLoanTermsState(existing: FinanceAccountEntity?): LoanTermsState = remember(existing) {
+    if (existing == null) {
+        val p = LoanPlan.DEFAULT
+        LoanTermsState(p.id, p.frequency, p.instalments, 0L)
+    } else {
+        val freq = PaymentFrequency.fromKey(existing.frequency)
+        val match = LoanPlan.matching(freq, existing.totalWeeks, existing.principalAmount, existing.weeklyAmount)
+        LoanTermsState(match?.id, freq, existing.totalWeeks, existing.weeklyAmount)
+    }
+}
+
+/** Plan chips + editable instalment amount / count + weekly-or-monthly + totals summary. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun LoanTermsSection(
+    state: LoanTermsState,
+    principal: Long
+) {
+    val instalment = state.instalmentFor(principal)
+    val unit = state.frequency.unitShort
+
+    Text("Loan Plan", style = MaterialTheme.typography.labelMedium, color = DualBlueText)
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        LoanPlan.PRESETS.forEach { p ->
+            FilterChip(
+                selected = state.planId == p.id,
+                onClick = { state.selectPlan(p) },
+                label = { Text(p.title, maxLines = 1, softWrap = false) },
+                colors = blueFilterChipColors(),
+                modifier = Modifier.testTag("loan_plan_${p.id}")
+            )
+        }
+        FilterChip(
+            selected = state.planId == null,
+            onClick = { state.toCustom(principal) },
+            label = { Text("Custom", maxLines = 1, softWrap = false) },
+            colors = blueFilterChipColors(),
+            modifier = Modifier.testTag("loan_plan_custom")
+        )
+    }
+
+    if (state.planId == null) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            PaymentFrequency.entries.forEach { f ->
+                FilterChip(
+                    selected = state.frequency == f,
+                    onClick = { state.frequency = f },
+                    label = { Text(f.label, maxLines = 1, softWrap = false) },
+                    colors = emeraldFilterChipColors(),
+                    modifier = Modifier.testTag("loan_frequency_${f.key.lowercase()}")
+                )
+            }
+        }
+    }
+
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        OutlinedTextField(
+            value = if (state.planId == null) state.customInstalmentText else instalment.toString(),
+            onValueChange = { input ->
+                state.toCustom(principal)
+                state.customInstalmentText = input.filter { it.isDigit() }.take(7)
+            },
+            label = { Text("Instalment (₹/$unit)", maxLines = 1, softWrap = false) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            colors = darkFieldColors(),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .weight(1f)
+                .testTag("loan_instalment_input")
+        )
+        OutlinedTextField(
+            value = state.instalments.toString(),
+            onValueChange = { input ->
+                state.toCustom(principal)
+                state.instalments = input.filter { it.isDigit() }.take(3).toIntOrNull() ?: 0
+            },
+            label = { Text("No. of ${state.frequency.units}", maxLines = 1, softWrap = false) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            colors = darkFieldColors(),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .weight(1f)
+                .testTag("loan_count_input")
+        )
+    }
+
+    val total = instalment * state.instalments
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = DualEmeraldSoft,
+        border = BorderStroke(1.dp, DualEmeraldBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${state.frequency.label} Collection",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = DualEmeraldText
+                )
+                CurrencyText(text = "${FinanceCalculator.formatInr(instalment)} / $unit", color = DualEmeraldText)
+            }
+            Text(
+                text = "${FinanceCalculator.formatInr(instalment)} × ${state.instalments} = ${FinanceCalculator.formatInr(total)}" +
+                    if (principal > 0L) " (interest ${FinanceCalculator.formatInr(total - principal)})" else "",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary
+            )
+        }
+    }
 }

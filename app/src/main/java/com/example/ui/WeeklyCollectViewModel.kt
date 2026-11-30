@@ -19,7 +19,9 @@ import com.example.domain.DashboardSummary
 import com.example.domain.DateHelper
 import com.example.domain.FinanceCalculator
 import com.example.domain.MonthlyReportSummary
+import com.example.domain.PaymentFrequency
 import com.example.domain.PaymentMethod
+import com.example.domain.paymentFrequency
 import com.example.domain.PaymentStatus
 import com.example.domain.PaymentWithContext
 import com.example.domain.WeeklyDashboardSummary
@@ -219,6 +221,7 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
 
     fun saveCustomer(
         existingCustomer: CustomerEntity?,
+        customerCode: String = existingCustomer?.customerCode ?: "",
         firstName: String,
         lastName: String,
         phoneNumber: String,
@@ -230,9 +233,16 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
         initialTotalWeeks: Int = 20,
         initialActiveDateEpochDay: Long = DateHelper.todayEpochDay(),
         weeksAlreadyPaid: Int = 0,
-        autoPaymentMethod: PaymentMethod = PaymentMethod.CASH
+        autoPaymentMethod: PaymentMethod = PaymentMethod.CASH,
+        initialFrequency: PaymentFrequency = PaymentFrequency.WEEKLY,
+        initialInstalment: Long = 0L
     ) {
         viewModelScope.launch(Dispatchers.IO) {
+            val code = customerCode.trim().uppercase()
+            if (code.isNotEmpty() && repository.isCustomerCodeTaken(code, exceptCustomerId = existingCustomer?.id)) {
+                _snackbarEvents.emit("Customer ID $code is already used")
+                return@launch
+            }
             val cleanPhone = phoneNumber.filter { it.isDigit() }.take(10)
             val cleanAadhaar = aadhaarNumber.filter { it.isDigit() }.take(12)
             val entity = CustomerEntity(
@@ -242,13 +252,15 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
                 phoneNumber = cleanPhone,
                 aadhaarNumber = cleanAadhaar,
                 placeArea = placeArea.trim(),
-                createdAtMillis = existingCustomer?.createdAtMillis ?: System.currentTimeMillis()
+                createdAtMillis = existingCustomer?.createdAtMillis ?: System.currentTimeMillis(),
+                customerCode = code
             )
             val savedCustomerId = repository.saveCustomer(entity)
             var createdPayments = 0
             var plannedDate: Long? = null
             if (existingCustomer == null && initialAccountPrincipal != null && initialAccountPrincipal > 0L) {
-                val weekly = FinanceCalculator.calculateWeeklyPayment(initialAccountPrincipal)
+                val weekly = if (initialInstalment > 0L) initialInstalment
+                else FinanceCalculator.calculateWeeklyPayment(initialAccountPrincipal)
                 val newAccount = FinanceAccountEntity(
                     customerId = savedCustomerId,
                     accountCode = "",
@@ -257,7 +269,8 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
                     weeklyAmount = weekly,
                     collectionDayNumber = initialCollectionDay.dayNumber,
                     totalWeeks = initialTotalWeeks,
-                    startDateEpochDay = initialActiveDateEpochDay
+                    startDateEpochDay = initialActiveDateEpochDay,
+                    frequency = initialFrequency.key
                 )
                 val savedAccountId = repository.saveAccount(newAccount)
                 if (initialActiveDateEpochDay > DateHelper.todayEpochDay()) {
@@ -298,10 +311,13 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
         activeDateEpochDay: Long = existingAccount?.startDateEpochDay ?: DateHelper.todayEpochDay(),
         isActive: Boolean = existingAccount?.isActive ?: true,
         weeksAlreadyPaid: Int = 0,
-        autoPaymentMethod: PaymentMethod = PaymentMethod.CASH
+        autoPaymentMethod: PaymentMethod = PaymentMethod.CASH,
+        frequency: PaymentFrequency = existingAccount?.paymentFrequency ?: PaymentFrequency.WEEKLY,
+        instalmentAmount: Long = 0L
     ) {
         viewModelScope.launch(Dispatchers.IO) {
-            val weekly = FinanceCalculator.calculateWeeklyPayment(principalAmount)
+            val weekly = if (instalmentAmount > 0L) instalmentAmount
+            else FinanceCalculator.calculateWeeklyPayment(principalAmount)
             val account = FinanceAccountEntity(
                 id = existingAccount?.id ?: 0L,
                 customerId = customerId,
@@ -310,9 +326,10 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
                 principalAmount = principalAmount,
                 weeklyAmount = weekly,
                 collectionDayNumber = collectionDay.dayNumber,
-                totalWeeks = totalWeeks.coerceIn(4, 104),
+                totalWeeks = totalWeeks.coerceIn(1, 104),
                 startDateEpochDay = activeDateEpochDay,
-                isActive = isActive
+                isActive = isActive,
+                frequency = frequency.key
             )
             val savedId = repository.saveAccount(account)
             val isPlanned = activeDateEpochDay > DateHelper.todayEpochDay()
@@ -332,9 +349,9 @@ class WeeklyCollectViewModel(application: Application) : AndroidViewModel(applic
                 createdCount > 0 ->
                     "Updated account & recorded $createdCount paid week(s)"
                 existingAccount == null ->
-                    "Finance account added (${FinanceCalculator.formatInr(weekly)}/wk)"
+                    "Finance account added (${FinanceCalculator.formatInr(weekly)}/${frequency.unitShort})"
                 else ->
-                    "Finance account updated (${collectionDay.fullLabel} • ${FinanceCalculator.formatInr(weekly)}/wk)"
+                    "Finance account updated (${FinanceCalculator.formatInr(weekly)}/${frequency.unitShort})"
             }
             _snackbarEvents.emit(msg)
         }

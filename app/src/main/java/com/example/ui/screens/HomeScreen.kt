@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.domain.instalmentLabel
+import com.example.domain.instalmentTotalsLabel
 import com.example.domain.PlannedDisbursement
 import com.example.domain.CollectionDay
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -145,7 +147,7 @@ fun HomeScreen(
     val progressPercent = (rawProgress * 100).toInt()
 
     val todayAgendaItems = uiState.allAgendaItems
-        .filter { it.account.collectionDayNumber == todayDay.dayNumber && it.account.isActive }
+        .filter { it.dueEpochDay == todayEpoch && it.account.isActive }
         .sortedBy {
             when (it.status) {
                 PaymentStatus.OVERDUE -> 0
@@ -565,9 +567,10 @@ fun HomeScreen(
                         color = TextPrimary
                     )
                     Spacer(modifier = Modifier.height(2.dp))
-                    val totalWeeklyPortfolio = FinanceCalculator.calculateWeeklyPayment(dashboard.totalFinanceGiven)
                     Text(
-                        text = if (showFinanceGiven) "${FinanceCalculator.formatInr(totalWeeklyPortfolio)}/wk rate" else "Tap eye to view",
+                        text = if (showFinanceGiven) {
+                            instalmentTotalsLabel(dashboard.weeklyInstalmentTotal, dashboard.monthlyInstalmentTotal)
+                        } else "Tap eye to view",
                         style = MaterialTheme.typography.bodySmall,
                         color = DualEmeraldText,
                         fontWeight = FontWeight.Medium,
@@ -820,7 +823,7 @@ private fun HomeAgendaItemRow(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = item.customer.fullName,
+                        text = item.customer.displayName,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = TextPrimary,
@@ -955,7 +958,7 @@ private fun PlannedDisbursementRow(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = planned.customer.fullName,
+                    text = planned.customer.displayName,
                     style = MaterialTheme.typography.titleSmall,
                     color = TextPrimary,
                     fontWeight = FontWeight.SemiBold,
@@ -978,7 +981,7 @@ private fun PlannedDisbursementRow(
                     color = DualBlueText
                 )
                 Text(
-                    text = "${FinanceCalculator.formatInr(planned.account.weeklyAmount)}/wk",
+                    text = planned.account.instalmentLabel(),
                     style = MaterialTheme.typography.labelSmall,
                     color = TextMuted,
                     maxLines = 1

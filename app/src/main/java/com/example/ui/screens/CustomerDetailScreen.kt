@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import com.example.ui.components.CustomerIdPill
+import com.example.domain.Instalments
+import com.example.domain.instalmentLabel
+import com.example.domain.paymentFrequency
 import com.example.ui.components.safeFileName
 import com.example.ui.components.rememberCsvExporter
 import com.example.domain.ReportExporter
@@ -267,15 +271,19 @@ fun CustomerDetailScreen(
                         )
                     }
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = customer.fullName,
-                            style = MaterialTheme.typography.titleLarge,
-                            color = TextPrimary,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = customer.fullName,
+                                style = MaterialTheme.typography.titleLarge,
+                                color = TextPrimary,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            CustomerIdPill(code = customer.customerCode, modifier = Modifier.padding(start = 6.dp))
+                        }
                         Text(
                             text = "Customer Profile",
                             style = MaterialTheme.typography.labelSmall,
@@ -374,15 +382,21 @@ fun CustomerDetailScreen(
                     ) {
                         CustomerAvatar(initials = customer.initials, size = 54.dp, isAccent = true)
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = customer.fullName,
-                                style = MaterialTheme.typography.titleLarge,
-                                color = TextPrimary,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = customer.fullName,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .testTag("detail_customer_name")
+                                )
+                                CustomerIdPill(code = customer.customerCode, modifier = Modifier.padding(start = 6.dp))
+                            }
                             Spacer(modifier = Modifier.height(3.dp))
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -866,9 +880,9 @@ fun CustomerDetailScreen(
                                 )
                             }
                             Column(horizontalAlignment = Alignment.End) {
-                                Text("Weekly Payment", style = MaterialTheme.typography.labelSmall, color = TextMuted, maxLines = 1, softWrap = false)
+                                Text("${account.paymentFrequency.label} Payment", style = MaterialTheme.typography.labelSmall, color = TextMuted, maxLines = 1, softWrap = false)
                                 CurrencyText(
-                                    text = "${FinanceCalculator.formatInr(account.weeklyAmount)}/wk",
+                                    text = account.instalmentLabel(),
                                     style = MaterialTheme.typography.titleMedium,
                                     color = DualEmeraldText
                                 )
@@ -888,13 +902,10 @@ fun CustomerDetailScreen(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         val currentWeekNum = agenda?.currentWeekNumber
-                            ?: DateHelper.instalmentWeekNumber(account.startDateEpochDay, account.collectionDayNumber, account.totalWeeks)
-                        val completedPastWeeks = DateHelper.dueWeeksThrough(
-                            account.startDateEpochDay, account.collectionDayNumber, account.totalWeeks,
-                            DateHelper.currentWeekStartEpochDay() - 1L
-                        )
+                            ?: Instalments.instalmentNumber(account)
+                        val completedPastWeeks = Instalments.dueCountThrough(account, DateHelper.currentWeekStartEpochDay() - 1L)
                         Text(
-                            text = "Active ${DateHelper.formatFullDate(account.startDateEpochDay)} • Wk $currentWeekNum/${account.totalWeeks}",
+                            text = "Given ${DateHelper.formatFullDate(account.startDateEpochDay)} • ${account.paymentFrequency.prefix} $currentWeekNum/${account.totalWeeks}",
                             style = MaterialTheme.typography.labelSmall,
                             color = DualBlueText,
                             fontWeight = FontWeight.Medium,
@@ -1186,7 +1197,7 @@ private fun WeekScheduleSection(schedule: AccountSchedule) {
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Wk ${week.weekNumber} • ${DateHelper.formatDayHeaderDate(week.dueEpochDay)}",
+                        text = "${schedule.account.paymentFrequency.prefix} ${week.weekNumber} • ${DateHelper.formatDayHeaderDate(week.dueEpochDay)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = color
                     )

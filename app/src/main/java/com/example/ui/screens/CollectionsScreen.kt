@@ -432,7 +432,7 @@ fun CollectionsScreen(
                                             DropdownMenuItem(
                                                 text = {
                                                     Text(
-                                                        text = "${item.customer.fullName} (${item.customer.placeArea})",
+                                                        text = "${item.customer.displayName} (${item.customer.placeArea})",
                                                         maxLines = 1,
                                                         softWrap = false,
                                                         overflow = TextOverflow.Ellipsis

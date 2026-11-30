@@ -14,7 +14,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PaymentEntity::class,
         AgentProfileEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class WeeklyCollectDatabase : RoomDatabase() {
@@ -31,13 +31,20 @@ abstract class WeeklyCollectDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE customers ADD COLUMN customerCode TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE finance_accounts ADD COLUMN frequency TEXT NOT NULL DEFAULT 'WEEKLY'")
+            }
+        }
+
         fun getInstance(context: Context): WeeklyCollectDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     WeeklyCollectDatabase::class.java,
                     "weekly_collect_db"
-                ).addMigrations(MIGRATION_1_2).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { INSTANCE = it }
             }
         }
     }

@@ -9,6 +9,7 @@ import com.example.data.local.SampleDataSeeder
 import com.example.data.local.WeeklyCollectDao
 import com.example.domain.DateHelper
 import com.example.domain.FinanceCalculator
+import com.example.domain.Instalments
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
@@ -58,13 +59,20 @@ class WeeklyCollectRepository(
         }
     }
 
+    suspend fun isCustomerCodeTaken(code: String, exceptCustomerId: Long? = null): Boolean =
+        dao.getAllCustomersOnce().any {
+            it.id != exceptCustomerId && it.customerCode.equals(code, ignoreCase = true)
+        }
+
     suspend fun deleteCustomer(customerId: Long) {
         dao.deleteCustomerById(customerId)
     }
 
     suspend fun saveAccount(account: FinanceAccountEntity): Long {
-        val computedWeekly = FinanceCalculator.calculateWeeklyPayment(account.principalAmount)
-        val normalized = account.copy(weeklyAmount = computedWeekly)
+        // Instalment comes from the chosen loan plan; fall back to the ₹600 per ₹10,000 rule
+        val instalment = if (account.weeklyAmount > 0L) account.weeklyAmount
+        else FinanceCalculator.calculateWeeklyPayment(account.principalAmount)
+        val normalized = account.copy(weeklyAmount = instalment)
         return if (normalized.id == 0L) {
             val existingAccounts = dao.getAllAccountsOnce()
             val maxSuffix = existingAccounts.mapNotNull {
@@ -161,7 +169,6 @@ class WeeklyCollectRepository(
         if (weekly <= 0L) return 0
 
         val today = DateHelper.todayEpochDay()
-        val firstDue = DateHelper.firstDueEpochDay(account.startDateEpochDay, account.collectionDayNumber)
         val weekLimit = minOf(maxWeeks, account.totalWeeks)
 
         val allExistingPayments = dao.getAllPaymentsOnce()
@@ -173,7 +180,7 @@ class WeeklyCollectRepository(
         val coveredWeeks = (existingPayments.filter { it.amount > 0L }.sumOf { it.amount } / weekly).toInt()
 
         for (weekIndex in coveredWeeks until weekLimit) {
-            val dueDay = firstDue + weekIndex * 7L
+            val dueDay = Instalments.dueDate(account, weekIndex)
             if (dueDay > lastDueEpochDay) break
             val paymentDay = minOf(dueDay, today)
             toInsert.add(
@@ -236,6 +243,7 @@ class WeeklyCollectRepository(
                         put("aadhaarNumber", c.aadhaarNumber)
                         put("placeArea", c.placeArea)
                         put("createdAtMillis", c.createdAtMillis)
+                        put("customerCode", c.customerCode)
                     })
                 }
             })
@@ -253,6 +261,7 @@ class WeeklyCollectRepository(
                         put("totalWeeks", a.totalWeeks)
                         put("startDateEpochDay", a.startDateEpochDay)
                         put("isActive", a.isActive)
+                        put("frequency", a.frequency)
                     })
                 }
             })
@@ -335,7 +344,8 @@ class WeeklyCollectRepository(
                             phoneNumber = obj.getString("phoneNumber"),
                             aadhaarNumber = obj.getString("aadhaarNumber"),
                             placeArea = obj.getString("placeArea"),
-                            createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis())
+                            createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis()),
+                            customerCode = obj.optString("customerCode", "")
                         )
                     )
                 }
@@ -360,7 +370,8 @@ class WeeklyCollectRepository(
                             collectionDayNumber = obj.getInt("collectionDayNumber").coerceIn(1, 7),
                             totalWeeks = obj.optInt("totalWeeks", 20).coerceIn(1, 104),
                             startDateEpochDay = obj.getLong("startDateEpochDay"),
-                            isActive = obj.optBoolean("isActive", true)
+                            isActive = obj.optBoolean("isActive", true),
+                            frequency = obj.optString("frequency", "WEEKLY")
                         )
                     )
                 }

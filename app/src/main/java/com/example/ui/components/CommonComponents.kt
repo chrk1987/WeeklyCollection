@@ -602,3 +602,25 @@ private data class QuadStyle(
     val border: Color,
     val icon: ImageVector
 )
+
+/** "ID 201" pill shown after a customer's name. Renders nothing when the ID is blank. */
+@Composable
+fun CustomerIdPill(code: String, modifier: Modifier = Modifier) {
+    if (code.isBlank()) return
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = DualBlueSoft,
+        border = BorderStroke(1.dp, DualBlueBorder),
+        modifier = modifier.testTag("customer_code_badge")
+    ) {
+        Text(
+            text = "ID $code",
+            style = MaterialTheme.typography.labelSmall,
+            color = DualBlueText,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+        )
+    }
+}

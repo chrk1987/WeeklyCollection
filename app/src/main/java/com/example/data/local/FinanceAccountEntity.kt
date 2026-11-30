@@ -23,9 +23,13 @@ data class FinanceAccountEntity(
     val accountCode: String,
     val label: String,
     val principalAmount: Long,
+    /** Instalment amount per period (per week, or per month for MONTHLY accounts). */
     val weeklyAmount: Long,
-    val collectionDayNumber: Int, // 1 = Monday .. 7 = Sunday
+    val collectionDayNumber: Int, // 1 = Monday .. 7 = Sunday (weekly village day)
+    /** Number of instalments (weeks, or months for MONTHLY accounts). */
     val totalWeeks: Int = 20,
     val startDateEpochDay: Long,
-    val isActive: Boolean = true
+    val isActive: Boolean = true,
+    /** "WEEKLY" or "MONTHLY" (see PaymentFrequency). */
+    val frequency: String = "WEEKLY"
 )

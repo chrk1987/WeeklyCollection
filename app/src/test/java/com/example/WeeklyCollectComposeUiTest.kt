@@ -127,9 +127,10 @@ class WeeklyCollectComposeUiTest {
             .performScrollToNode(hasTestTag("quick_add_customer_button"))
         composeRule.onNodeWithTag("quick_add_customer_button").performClick()
         composeRule.onNodeWithTag("save_customer_button").performScrollTo().performClick()
-        composeRule.onNodeWithText("Please enter first and last name.").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Please enter the Customer ID (as written in your book).").performScrollTo().assertIsDisplayed()
 
         // Fill valid customer form with ₹20,000 finance -> verifies ₹1,200 / wk auto-calculation
+        composeRule.onNodeWithTag("customer_code_input").performScrollTo().performTextInput("201")
         composeRule.onNodeWithTag("first_name_input").performScrollTo().performTextInput("Arvind")
         composeRule.onNodeWithTag("last_name_input").performScrollTo().performTextInput("Kulkarni")
         composeRule.onNodeWithTag("phone_input").performScrollTo().performTextInput("9876512345")
@@ -158,7 +159,7 @@ class WeeklyCollectComposeUiTest {
         composeRule.onNodeWithTag("account_label_input").performScrollTo().performTextClearance()
         composeRule.onNodeWithTag("account_label_input").performTextInput("Secondary Shop")
         composeRule.onNodeWithTag("account_principal_preset_30000").performScrollTo().performClick()
-        composeRule.onNodeWithText("₹1,800 / week").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("₹1,800 / wk").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("account_day_chip_fri").performScrollTo().performClick()
         composeRule.onNodeWithTag("save_account_button").performScrollTo().performClick()
 
